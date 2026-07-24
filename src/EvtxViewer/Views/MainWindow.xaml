@@ -16,6 +16,23 @@
                 <Separator/>
                 <Button Content="Exportar CSV" Command="{Binding ExportCsvCommand}"/>
                 <Button Content="Exportar JSON" Command="{Binding ExportJsonCommand}"/>
+                <Separator/>
+                <ToggleButton x:Name="ColumnPickerBtn" Content="Colunas ▾"/>
+                <Popup IsOpen="{Binding IsChecked, ElementName=ColumnPickerBtn}"
+                       PlacementTarget="{Binding ElementName=ColumnPickerBtn}"
+                       StaysOpen="False" AllowsTransparency="True">
+                    <Border Background="White" BorderBrush="#CCC" BorderThickness="1" Padding="6">
+                        <ItemsControl ItemsSource="{Binding Columns}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:ColumnToggle}">
+                                    <CheckBox Content="{Binding Header}"
+                                              IsChecked="{Binding IsVisible}"
+                                              Margin="2"/>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+                </Popup>
             </ToolBar>
             <ToolBar Band="0" BandIndex="1">
                 <ProgressBar Width="150" Height="16"
@@ -117,14 +134,14 @@
                           ColumnHeaderHeight="26"
                           RowHeight="22">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="#" Binding="{Binding RecordId}" Width="70"/>
-                        <DataGridTextColumn Header="Hora" Binding="{Binding TimeCreated, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="140"/>
-                        <DataGridTextColumn Header="Source" Binding="{Binding ProviderName}" Width="180"/>
-                        <DataGridTextColumn Header="ID" Binding="{Binding EventId}" Width="70"/>
-                        <DataGridTextColumn Header="Level" Binding="{Binding LevelDisplayName}" Width="90"/>
-                        <DataGridTextColumn Header="Log" Binding="{Binding LogName}" Width="100"/>
-                        <DataGridTextColumn Header="Maquina" Binding="{Binding MachineName}" Width="120"/>
-                        <DataGridTextColumn Header="Mensagem" Binding="{Binding Message}" Width="*"/>
+                        <DataGridTextColumn x:Name="ColRecordId" Header="#" Binding="{Binding RecordId}" Width="70"/>
+                        <DataGridTextColumn x:Name="ColTimeCreated" Header="Hora" Binding="{Binding TimeCreated, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="140"/>
+                        <DataGridTextColumn x:Name="ColProviderName" Header="Source" Binding="{Binding ProviderName}" Width="180"/>
+                        <DataGridTextColumn x:Name="ColEventId" Header="ID" Binding="{Binding EventId}" Width="70"/>
+                        <DataGridTextColumn x:Name="ColLevelDisplayName" Header="Level" Binding="{Binding LevelDisplayName}" Width="90"/>
+                        <DataGridTextColumn x:Name="ColLogName" Header="Log" Binding="{Binding LogName}" Width="100"/>
+                        <DataGridTextColumn x:Name="ColMachineName" Header="Maquina" Binding="{Binding MachineName}" Width="120"/>
+                        <DataGridTextColumn x:Name="ColMessage" Header="Mensagem" Binding="{Binding Message}" Width="*"/>
                     </DataGrid.Columns>
                 </DataGrid>
             </DockPanel>

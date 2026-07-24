@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Threading;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
 using Microsoft.Win32;
@@ -17,6 +18,11 @@ public sealed class MainViewModel : ViewModelBase
 {
     private readonly EvtxReader _reader = new();
     private CancellationTokenSource? _cts;
+    private readonly DispatcherTimer _searchDebounce = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(300),
+        IsEnabled = false
+    };
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
     private string _idFilterText = string.Empty;
@@ -40,9 +46,31 @@ public sealed class MainViewModel : ViewModelBase
         set => Set(ref _selectedEvent, value);
     }
 
-    public string SearchText { get => _searchText; set { if (Set(ref _searchText, value) && _autoApplyFilter) RefreshFilter(); } }
+    public string SearchText
+    {
+        get => _searchText;
+        set
+        {
+            if (!Set(ref _searchText, value)) return;
+            // Busca textual e cara (percorre XML). Debounce 300ms para nao travar a cada tecla.
+            if (_autoApplyFilter) _searchDebounce.IsEnabled = true;
+        }
+    }
     public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
     public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
+
+    /// <summary>Colunas configuraveis. Ligadas a Visibility do DataGrid via converter.</summary>
+    public ObservableCollection<ColumnToggle> Columns { get; } =
+    [
+        new("RecordId", "#", true),
+        new("TimeCreated", "Hora", true),
+        new("ProviderName", "Source", true),
+        new("EventId", "ID", true),
+        new("LevelDisplayName", "Level", true),
+        new("LogName", "Log", false),
+        new("MachineName", "Maquina", false),
+        new("Message", "Mensagem", true)
+    ];
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
@@ -61,6 +89,12 @@ public sealed class MainViewModel : ViewModelBase
     {
         EventsView = CollectionViewSource.GetDefaultView(Events);
         EventsView.Filter = FilterPredicate;
+
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.IsEnabled = false;
+            RefreshFilter();
+        };
 
         SeverityToggles =
         [
@@ -216,4 +250,20 @@ public sealed class SeverityToggle(EventSeverity severity, bool initial, Action<
         get => _isChecked;
         set { if (Set(ref _isChecked, value)) onChange(value); }
     }
+}
+
+/// <summary>Toggle de coluna: liga/desliga Visibility no DataGrid via converter.</summary>
+public sealed class ColumnToggle : ViewModelBase
+{
+    public ColumnToggle(string key, string header, bool initial)
+    {
+        Key = key;
+        Header = header;
+        _isVisible = initial;
+    }
+
+    public string Key { get; }
+    public string Header { get; }
+    private bool _isVisible;
+    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
 }
