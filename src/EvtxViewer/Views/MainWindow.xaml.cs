@@ -1,21 +1,21 @@
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
+using System.Windows.Input;
 using EvtxViewer.ViewModels;
 
 namespace EvtxViewer.Views;
 
 public partial class MainWindow : Window
 {
+    private MainViewModel _vm = null!;
+
     public MainWindow()
     {
         InitializeComponent();
-        var vm = new MainViewModel();
-        DataContext = vm;
+        _vm = new MainViewModel();
+        DataContext = _vm;
 
         // Glue: liga cada ColumnToggle do ViewModel a Visibility da DataGridColumn.
-        // Mapa key -> coluna (x:Name no XAML).
         var colByName = new System.Collections.Generic.Dictionary<string, DataGridColumn>
         {
             ["RecordId"] = ColRecordId,
@@ -28,7 +28,7 @@ public partial class MainWindow : Window
             ["Message"] = ColMessage,
         };
 
-        foreach (var toggle in vm.Columns)
+        foreach (var toggle in _vm.Columns)
         {
             if (colByName.TryGetValue(toggle.Key, out var col))
             {
@@ -40,8 +40,24 @@ public partial class MainWindow : Window
                 };
             }
         }
+    }
 
-        // Carrega lista de channels disponiveis ao abrir (lazy, em background).
-        Loaded += (_, _) => vm.RefreshAvailableChannels();
+    private void OnExit(object sender, RoutedEventArgs e) => Close();
+
+    private void OnLogNodeDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is TreeViewItem tvi && tvi.DataContext is LogNode node
+            && !node.IsGroup && !string.IsNullOrEmpty(node.ChannelName))
+        {
+            _vm.OpenChannelCommand.Execute(node);
+        }
+    }
+
+    private void OnLogNodeExpanded(object sender, RoutedEventArgs e)
+    {
+        if (sender is TreeViewItem tvi && tvi.DataContext is LogNode { IsDynamic: true })
+        {
+            _vm.LoadAppServiceLogs();
+        }
     }
 }

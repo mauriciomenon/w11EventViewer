@@ -5,8 +5,9 @@
              StartupUri="Views/MainWindow.xaml">
     <Application.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityInverseConverter x:Key="BoolToVisInv"/>
         <Style TargetType="Button">
-            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="Padding" Value="8,4"/>
             <Setter Property="Margin" Value="2"/>
         </Style>
         <Style TargetType="TextBox">

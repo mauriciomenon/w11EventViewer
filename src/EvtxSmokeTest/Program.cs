@@ -1,40 +1,34 @@
 using EvtxViewer.Core;
 using EvtxViewer.Models;
 
-// Teste 1: Enumerar channels disponiveis no Windows
-Console.WriteLine("=== ENUMERAR CHANNELS ===");
+// Teste: ler os .evtx que o usuario reportou como "nao abriram"
 var reader = new EvtxReader();
-var channels = reader.EnumerateChannels();
-Console.WriteLine($"Total channels: {channels.Count}");
-Console.WriteLine("Primeiros 10:");
-foreach (var c in channels.Take(10))
-    Console.WriteLine($"  {c}");
+string[] files = [@"C:\Users\mauri\Downloads\1.evtx", @"C:\Users\mauri\Downloads\2.evtx"];
 
-// Teste 2: Ler channel System ao vivo (limitado para o teste nao demorar)
-Console.WriteLine("\n=== LER CHANNEL System AO VIVO (limite 1000) ===");
-string channel = "System";
-int count = 0;
-DateTime first = DateTime.MaxValue, last = DateTime.MinValue;
-var levels = new Dictionary<EventSeverity, int>();
-var ids = new Dictionary<int, int>();
-
-foreach (var e in reader.ReadChannel(channel, CancellationToken.None))
+foreach (var path in files)
 {
-    count++;
-    if (e.TimeCreated < first) first = e.TimeCreated;
-    if (e.TimeCreated > last) last = e.TimeCreated;
-    levels[e.Severity] = levels.GetValueOrDefault(e.Severity) + 1;
-    ids[e.EventId] = ids.GetValueOrDefault(e.EventId) + 1;
-    if (count >= 1000) break;
+    Console.WriteLine($"\n=== LENDO: {path} ===");
+    try
+    {
+        int count = 0;
+        foreach (var e in reader.Read(path, CancellationToken.None))
+        {
+            if (count == 0)
+            {
+                Console.WriteLine($"  Primeiro evento OK:");
+                Console.WriteLine($"    Provider: {e.ProviderName}");
+                Console.WriteLine($"    ID: {e.EventId} ({e.LevelDisplayName})");
+                Console.WriteLine($"    Hora: {e.TimeCreated}");
+            }
+            count++;
+        }
+        Console.WriteLine($"  TOTAL: {count} eventos lidos.");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  ERRO: {ex.GetType().Name}: {ex.Message}");
+        Console.WriteLine($"  Stack: {ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+    }
 }
 
-Console.WriteLine($"Channel '{channel}' - eventos lidos: {count} (limite 1000)");
-Console.WriteLine($"Periodo: {first:yyyy-MM-dd HH:mm} ate {last:yyyy-MM-dd HH:mm}");
-Console.WriteLine("Por severidade:");
-foreach (var (sev, n) in levels.OrderByDescending(x => x.Key))
-    Console.WriteLine($"  {sev,-12} {n}");
-Console.WriteLine("Top 3 EventIDs:");
-foreach (var (id, n) in ids.OrderByDescending(x => x.Value).Take(3))
-    Console.WriteLine($"  ID {id,-6} {n}");
-Console.WriteLine("\nSMOKE TEST READCHANNEL: OK");
 
