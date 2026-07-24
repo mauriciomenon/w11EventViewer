@@ -134,6 +134,8 @@ public partial class MainWindow : Window
             System.Windows.Controls.TextBox tb => tb.SelectedText.Length > 0 ? tb.SelectedText : tb.Text,
             TextBlock t => t.Text,
             System.Windows.Documents.Run run => run.Text,
+            System.Windows.Controls.ListBoxItem li => li.Content?.ToString(),
+            System.Windows.Controls.ListBox lb => lb.SelectedItem?.ToString(),
             _ => null
         };
     }

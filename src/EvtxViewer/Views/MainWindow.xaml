@@ -50,11 +50,12 @@
                 <Button Content="⛔ Cancelar" Command="{Binding CancelLoadCommand}" Padding="8,4"/>
             </ToolBar>
             <ToolBar Band="0" BandIndex="1">
-                <ProgressBar Width="180" Height="16" Minimum="0" Maximum="10000000"
-                             Value="{Binding Progress}" Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+                <ProgressBar x:Name="LoadBar" Width="200" Height="18" Minimum="0" Maximum="100"
+                             IsIndeterminate="{Binding IsLoading}" 
+                             Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
                 <TextBlock VerticalAlignment="Center" Margin="6,0"
                            Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"
-                           Text="carregando..."/>
+                           Text="{Binding Progress, StringFormat={}{0:N0} eventos lidos}"/>
             </ToolBar>
         </ToolBarTray>
 
@@ -108,7 +109,13 @@
 
                 <!-- IDs na tela -->
                 <DockPanel Grid.Row="2">
-                    <TextBlock DockPanel.Dock="Top" Text="IDs na tela (clique 2x p/ filtrar)" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
+                    <DockPanel DockPanel.Dock="Top" Background="#F0F0F0">
+                        <Button DockPanel.Dock="Right" Content="↶" Padding="6,1" Margin="4,0"
+                                Command="{Binding UndoFilterCommand}" ToolTip="Desfazer filtro de ID"
+                                FontSize="14" VerticalAlignment="Center"/>
+                        <TextBlock Text="IDs na tela" FontWeight="Bold" Padding="6,4" VerticalAlignment="Center"/>
+                        <TextBlock Text="clique 2x p/ filtrar" FontSize="10" Opacity="0.6" Padding="2,0" VerticalAlignment="Center"/>
+                    </DockPanel>
                     <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11"
                              MouseDoubleClick="OnIdDoubleClick" AlternationCount="2">
                         <ListBox.ItemContainerStyle>
@@ -155,10 +162,10 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Buscar:" Margin="0,2" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="1" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
-                                <TextBlock Grid.Column="3" Text="Não contém:" Margin="0,2" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="4" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
+                                <TextBlock Grid.Column="0" Text="Buscar:" Margin="0,3" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                <TextBlock Grid.Column="3" Text="Não contém:" Margin="0,3" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="4" Margin="2" VerticalAlignment="Center" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
                             </Grid>
                             <!-- Linha 1: ID(s) | Source (metade cada) -->
@@ -170,14 +177,14 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="ID(s):" Margin="0,2" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="1" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                <TextBlock Grid.Column="0" Text="ID(s):" Margin="0,3" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="Ex: 7103 ou 7103,4624"/>
-                                <TextBlock Grid.Column="3" Text="Source:" Margin="0,2" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="4" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                                <TextBlock Grid.Column="3" Text="Source:" Margin="0,3" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="4" Margin="2" VerticalAlignment="Center" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
                             </Grid>
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Min ocorr.:" Margin="0,2"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Min ocorr.:" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
                             <ItemsControl Grid.Row="3" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
@@ -287,7 +294,13 @@
                             <TextBlock Text="📋 Log de Erros" FontWeight="Bold" Padding="6,3" VerticalAlignment="Center"/>
                             <Button Content="Limpar" Command="{Binding ClearLogCommand}" DockPanel.Dock="Right" Margin="4" Padding="6,1"/>
                         </DockPanel>
-                        <ListBox ItemsSource="{Binding LogMessages}" FontFamily="Consolas" FontSize="11"/>
+                        <ListBox ItemsSource="{Binding LogMessages}" FontFamily="Consolas" FontSize="11">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Copiar" Command="{x:Static ApplicationCommands.Copy}"/>
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                        </ListBox>
                     </DockPanel>
                 </Border>
             </Grid>

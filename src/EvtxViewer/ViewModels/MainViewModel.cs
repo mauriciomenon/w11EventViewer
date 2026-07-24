@@ -163,6 +163,9 @@ public sealed class MainViewModel : ViewModelBase
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
 
         BuildLogTree();
+        // Pre-carrega os channels de aplicativos/servicos em background (nao trava o startup,
+        // elimina o caminho faulted do expandir do no).
+        LoadAppServiceLogs();
     }
 
     // ---- Log de erros ----
@@ -241,20 +244,27 @@ public sealed class MainViewModel : ViewModelBase
             return Task.Run<IReadOnlyList<string>>(() =>
             {
                 try { return _reader.EnumerateChannels(); }
-                catch (Exception ex) { Log("Enumerar channels: " + ex.Message); return Array.Empty<string>(); }
+                catch (Exception ex) { Log("ERRO EnumerateChannels (thread): " + ex.ToString()); return Array.Empty<string>(); }
             });
         }
 
         LoadTask().ContinueWith(t =>
         {
+            if (t.IsFaulted)
+            {
+                Log("ERRO EnumerateChannels: " + (t.Exception?.ToString() ?? "?"));
+                return;
+            }
+            if (t.IsCanceled) return;
             var channels = t.Result;
-            if (channels == null) return;
+            if (channels == null || channels.Count == 0) return;
             var padrao = new HashSet<string> { "Application", "Security", "Setup", "System", "ForwardedEvents" };
             foreach (var c in channels.Where(c => !padrao.Contains(c))
                                       .OrderBy(c => c, StringComparer.OrdinalIgnoreCase))
                 appsNode.Children.Add(new LogNode(c, channelName: c));
-            appsNode.IsExpanded = true;
+            appsNode.IsExpanded = false; // carregado mas nao expandido automaticamente
             OnPropertyChanged(nameof(LogTree));
+            Log($"Canais carregados: {appsNode.Children.Count} (em 'Logs de Aplicativos e Servicos')");
         }, _uiScheduler);
     }
 
@@ -286,7 +296,15 @@ public sealed class MainViewModel : ViewModelBase
                 if (count % 2000 == 0)
                 {
                     var c = count;
-                    dispatcher?.BeginInvoke(() => { Progress = c; });
+                    // Promove pagina incrementalmente e atualiza status - usuario ve dados
+                    // enquanto a leitura continua, sem esperar o fim.
+                    dispatcher?.BeginInvoke(() =>
+                    {
+                        if (Events.Count < _buffer.Count)
+                            PromotePage();
+                        Progress = c;
+                        StatusText = $"Carregando... {c:N0} lidos, {Events.Count:N0} exibindo";
+                    });
                 }
                 if (_buffer.Count >= BufferHardLimit) break; // protecao de memoria
             }
@@ -320,8 +338,10 @@ public sealed class MainViewModel : ViewModelBase
     /// <summary>Promove a proxima pagina do buffer para Events (lazy loading).</summary>
     public void PromotePage()
     {
-        if (_bufferShown >= _buffer.Count) return;
-        int end = Math.Min(_bufferShown + PageSize, _buffer.Count);
+        // Snapshot do count para evitar races com a thread de leitura que adiciona ao buffer.
+        int total = _buffer.Count;
+        if (_bufferShown >= total) return;
+        int end = Math.Min(_bufferShown + PageSize, total);
         for (int i = _bufferShown; i < end; i++)
             Events.Add(_buffer[i]);
         _bufferShown = end;
