@@ -25,9 +25,29 @@ public sealed class MainViewModel : ViewModelBase
         Interval = TimeSpan.FromMilliseconds(300),
         IsEnabled = false
     };
+    private readonly DispatcherTimer _idsDebounce = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(400),
+        IsEnabled = false
+    };
+    private CancellationTokenSource? _idsCts;
     private readonly TaskScheduler _uiScheduler = TaskScheduler.FromCurrentSynchronizationContext();
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
+
+    /// <summary>Buffer completo de eventos lidos (fonte). Events (observavel) so recebe incrementos.</summary>
+    private List<EventRecord> _buffer = [];
+    /// <summary>Quantos itens do buffer ja foram promovidos para Events.</summary>
+    private int _bufferShown;
+    /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
+    private const int PageSize = 300;
+    /// <summary>Limite de segurança para nao alocar memoria infinita na fonte.</summary>
+    private const int BufferHardLimit = 2_000_000;
+
+    /// <summary>Total de eventos carregados na fonte (mesmo os nao visiveis na grid).</summary>
+    public int BufferedCount => _buffer.Count;
+    /// <summary>True quando ainda ha eventos no buffer nao promovidos para a grid.</summary>
+    public bool HasMoreToLoad => _bufferShown < _buffer.Count;
 
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
@@ -109,6 +129,7 @@ public sealed class MainViewModel : ViewModelBase
         EventsView.Filter = FilterPredicate;
 
         _searchDebounce.Tick += (_, _) => { _searchDebounce.IsEnabled = false; RefreshFilter(); };
+        _idsDebounce.Tick += (_, _) => { _idsDebounce.IsEnabled = false; UpdateVisibleEventIdsAsync(); };
 
         var asm = Assembly.GetExecutingAssembly();
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
@@ -247,6 +268,8 @@ public sealed class MainViewModel : ViewModelBase
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
 
         Events.Clear();
+        _buffer.Clear();
+        _bufferShown = 0;
         IsLoading = true;
         Progress = 0;
         StatusText = $"Carregando: {label}...";
@@ -255,30 +278,23 @@ public sealed class MainViewModel : ViewModelBase
         Task.Run(() =>
         {
             int count = 0;
-            var batch = new List<EventRecord>(512);
             foreach (var rec in producer())
             {
                 token.ThrowIfCancellationRequested();
-                batch.Add(rec);
-                if (batch.Count >= 512)
+                _buffer.Add(rec);
+                count++;
+                if (count % 2000 == 0)
                 {
-                    var snap = batch; batch = new(512);
-                    dispatcher?.BeginInvoke(() => { foreach (var r in snap) Events.Add(r); });
-                    count += snap.Count;
-                    Progress = count;
+                    var c = count;
+                    dispatcher?.BeginInvoke(() => { Progress = c; });
                 }
-            }
-            if (batch.Count > 0)
-            {
-                var last = batch;
-                dispatcher?.BeginInvoke(() => { foreach (var r in last) Events.Add(r); });
-                count += last.Count;
+                if (_buffer.Count >= BufferHardLimit) break; // protecao de memoria
             }
             return count;
         }, token).ContinueWith(t =>
         {
             IsLoading = false;
-            if (t.IsCanceled) { StatusText = $"Cancelado. {Events.Count:N0} parciais."; Log("Carga cancelada."); return; }
+            if (t.IsCanceled) { StatusText = $"Cancelado. {BufferedCount:N0} lidos."; Log("Carga cancelada."); return; }
             if (t.IsFaulted)
             {
                 var ex = t.Exception?.InnerException ?? t.Exception;
@@ -286,8 +302,7 @@ public sealed class MainViewModel : ViewModelBase
                 Log("ERRO carga: " + (ex?.ToString() ?? "?"));
                 return;
             }
-            StatusText = $"{Events.Count:N0} eventos carregados.";
-            Log($"Carga OK: {Events.Count} eventos.");
+            Log($"Carga OK: {BufferedCount} eventos no buffer.");
 
             // Aplica filtro personalizado de IDs (se a carga veio de um no de filtro).
             if (!string.IsNullOrEmpty(_pendingFilterIds))
@@ -297,9 +312,22 @@ public sealed class MainViewModel : ViewModelBase
                 if (!string.IsNullOrEmpty(_pendingDescription))
                     Log("Desc: " + _pendingDescription);
             }
-            RefreshFilter();
-            UpdateVisibleEventIds();
+            // Promove primeira pagina (~3 telas) para a grid. Resto carrega ao rolar.
+            PromotePage();
         }, _uiScheduler);
+    }
+
+    /// <summary>Promove a proxima pagina do buffer para Events (lazy loading).</summary>
+    public void PromotePage()
+    {
+        if (_bufferShown >= _buffer.Count) return;
+        int end = Math.Min(_bufferShown + PageSize, _buffer.Count);
+        for (int i = _bufferShown; i < end; i++)
+            Events.Add(_buffer[i]);
+        _bufferShown = end;
+        RefreshFilter();
+        OnPropertyChanged(nameof(HasMoreToLoad));
+        OnPropertyChanged(nameof(BufferedCount));
     }
 
     private void OpenFile()
@@ -421,7 +449,8 @@ public sealed class MainViewModel : ViewModelBase
 
         EventsView.Refresh();
         UpdateCounts();
-        UpdateVisibleEventIds();
+        // Recalculo de IDs vai em thread separada com debounce (listas enormes).
+        _idsDebounce.IsEnabled = true;
     }
 
     /// <summary>Caixa lateral: EventIDs presentes na tela atual (frequencia decrescente).</summary>
@@ -443,6 +472,44 @@ public sealed class MainViewModel : ViewModelBase
         VisibleEventIds.Clear();
         foreach (var kv in counts.OrderByDescending(x => x.Value))
             VisibleEventIds.Add(new EventIdCount(kv.Key, kv.Value));
+    }
+
+    /// <summary>
+    /// Recalculo de IDs em thread separada (cancelavel). Snapshot dos filtros e dos
+    /// eventos e feito na UI thread; a contagem roda fora dela; resultado volta no Dispatcher.
+    /// </summary>
+    private void UpdateVisibleEventIdsAsync()
+    {
+        _idsCts?.Cancel();
+        _idsCts = new CancellationTokenSource();
+        var token = _idsCts.Token;
+
+        var filter = BuildFilter();
+        var idsAboveMin = _idsAboveMin;
+        var minOccurrences = _minOccurrences;
+        // Snapshot imutavel da lista para evitar races durante a iteracao.
+        var snapshot = Events.ToArray();
+
+        Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            var counts = new Dictionary<int, int>();
+            foreach (var e in snapshot)
+            {
+                if (!filter.Matches(e)) continue;
+                if (minOccurrences > 0 && idsAboveMin is { } valid && !valid.Contains(e.EventId))
+                    continue;
+                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+            }
+            return counts.OrderByDescending(x => x.Value)
+                         .Select(kv => new EventIdCount(kv.Key, kv.Value))
+                         .ToList();
+        }, token).ContinueWith(t =>
+        {
+            if (t.IsCanceled || t.IsFaulted) return;
+            VisibleEventIds.Clear();
+            foreach (var item in t.Result) VisibleEventIds.Add(item);
+        }, _uiScheduler);
     }
 
     private void UpdateCounts()

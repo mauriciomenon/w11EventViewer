@@ -72,63 +72,68 @@
             </StatusBarItem>
         </StatusBar>
 
-        <!-- Grid principal: 3 colunas -->
+        <!-- Grid principal: Logs(2/3)+IDs(1/3) | Grid | Detalhes -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="230"/>
-                <ColumnDefinition Width="5"/>
-                <ColumnDefinition Width="140"/>
+                <ColumnDefinition Width="250"/>
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="400"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Coluna 1: Arvore de logs -->
-            <DockPanel Grid.Column="0">
-                <TextBlock DockPanel.Dock="Top" Text="Logs" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
-                <TreeView ItemsSource="{Binding LogTree}" Margin="0,1,0,0"
-                          SelectedItemChanged="OnLogNodeSelected">
-                    <TreeView.ItemContainerStyle>
-                        <Style TargetType="TreeViewItem">
-                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
-                            <EventSetter Event="Expanded" Handler="OnLogNodeExpanded"/>
-                        </Style>
-                    </TreeView.ItemContainerStyle>
-                </TreeView>
-            </DockPanel>
+            <!-- Coluna 0: Logs (2/3 superior) + IDs na tela (1/3 inferior) -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2*"/>
+                    <RowDefinition Height="5"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Logs -->
+                <DockPanel Grid.Row="0">
+                    <TextBlock DockPanel.Dock="Top" Text="Logs" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
+                    <TreeView ItemsSource="{Binding LogTree}" Margin="0,1,0,0"
+                              SelectedItemChanged="OnLogNodeSelected">
+                        <TreeView.ItemContainerStyle>
+                            <Style TargetType="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                <EventSetter Event="Expanded" Handler="OnLogNodeExpanded"/>
+                            </Style>
+                        </TreeView.ItemContainerStyle>
+                    </TreeView>
+                </DockPanel>
+
+                <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch"/>
+
+                <!-- IDs na tela -->
+                <DockPanel Grid.Row="2">
+                    <TextBlock DockPanel.Dock="Top" Text="IDs na tela (clique 2x p/ filtrar)" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
+                    <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11"
+                             MouseDoubleClick="OnIdDoubleClick" AlternationCount="2">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="6,1"/>
+                                <Style.Triggers>
+                                    <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                        <Setter Property="Background" Value="#F2F2F2"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Display}"/>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Grid>
 
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
 
-            <!-- Coluna 2: EventIDs visiveis (frequencia decrescente). Click = filtrar por ID. -->
+            <!-- Coluna 2: Filtros + Grid -->
             <DockPanel Grid.Column="2">
-                <TextBlock DockPanel.Dock="Top" Text="IDs na tela" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
-                <TextBlock DockPanel.Dock="Top" Text="clique p/ filtrar por ID" FontSize="10" Opacity="0.6" Padding="6,2"/>
-                <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11"
-                         MouseDoubleClick="OnIdDoubleClick"
-                         AlternationCount="2">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="Padding" Value="6,1"/>
-                            <Style.Triggers>
-                                <Trigger Property="ItemsControl.AlternationIndex" Value="1">
-                                    <Setter Property="Background" Value="#F2F2F2"/>
-                                </Trigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Display}"/>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </DockPanel>
-
-            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"/>
-
-            <!-- Coluna 4: Filtros + Grid -->
-            <DockPanel Grid.Column="4">
                 <Border DockPanel.Dock="Top" Background="#F7F7F7" Padding="6">
                     <StackPanel>
                         <TextBlock Text="Filtros" FontWeight="Bold" Margin="0,0,0,4"/>
@@ -141,21 +146,41 @@
                                 <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
                                 <RowDefinition/><RowDefinition/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Buscar:" Margin="0,2"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Não contém:" Margin="0,2"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="ID(s):" Margin="0,2"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTip="Ex: 7103 ou 7103,4624"/>
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Source:" Margin="0,2"/>
-                            <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Min ocorr.:" Margin="0,2"/>
-                            <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
+                            <!-- Linha 0: Buscar | Não contém (metade cada) -->
+                            <Grid Grid.Row="0" Grid.ColumnSpan="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Buscar:" Margin="0,2" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                <TextBlock Grid.Column="3" Text="Não contém:" Margin="0,2" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="4" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
+                            </Grid>
+                            <!-- Linha 1: ID(s) | Source (metade cada) -->
+                            <Grid Grid.Row="1" Grid.ColumnSpan="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="ID(s):" Margin="0,2" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Ex: 7103 ou 7103,4624"/>
+                                <TextBlock Grid.Column="3" Text="Source:" Margin="0,2" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="4" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                            </Grid>
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Min ocorr.:" Margin="0,2"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
-                            <ItemsControl Grid.Row="5" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
+                            <ItemsControl Grid.Row="3" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SeverityToggle}">
@@ -186,13 +211,14 @@
                     </StackPanel>
                 </Border>
 
-                <DataGrid ItemsSource="{Binding EventsView}" SelectedItem="{Binding SelectedEvent}"
+                <DataGrid x:Name="EventsGrid" ItemsSource="{Binding EventsView}" SelectedItem="{Binding SelectedEvent}"
                           AutoGenerateColumns="False" IsReadOnly="True"
                           EnableRowVirtualization="True" EnableColumnVirtualization="True"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                           CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
                           GridLinesVisibility="Horizontal" BorderBrush="#DDD" BorderThickness="0,1"
-                          ColumnHeaderHeight="26" RowHeight="22">
+                          ColumnHeaderHeight="26" RowHeight="22"
+                          ScrollViewer.ScrollChanged="OnEventsScrollChanged">
                     <DataGrid.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="Copiar linha (CSV)" Click="OnCopyRowCsv"/>
@@ -211,10 +237,10 @@
                 </DataGrid>
             </DockPanel>
 
-            <GridSplitter Grid.Column="5" Width="5" HorizontalAlignment="Stretch"/>
+            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"/>
 
-            <!-- Coluna 6: Detalhes + Log de erros -->
-            <Grid Grid.Column="6">
+            <!-- Coluna 4: Detalhes + Log de erros -->
+            <Grid Grid.Column="4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="5"/>
@@ -224,17 +250,8 @@
                 <Border Grid.Row="0" Background="#FAFAFA">
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Top" Text="Detalhes do evento" FontWeight="Bold" Padding="8,4"/>
-                        <!-- Descricao + XML lado a lado (nao abas) -->
-                        <Grid Margin="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="5"/>
-                                <ColumnDefinition Width="1.4*"/>
-                            </Grid.ColumnDefinitions>
-
-                            <!-- Coluna esquerda: Descricao -->
-                            <DockPanel Grid.Column="0">
-                                <TextBlock DockPanel.Dock="Top" Text="Descricao" FontWeight="SemiBold" Padding="4,2" Background="#EEE"/>
+                        <TabControl Padding="6">
+                            <TabItem Header="Descricao">
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4">
                                     <StackPanel DataContext="{Binding SelectedEvent}">
                                         <Label FontWeight="Bold" Content="Mensagem"/>
@@ -252,18 +269,13 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ScrollViewer>
-                            </DockPanel>
-
-                            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
-
-                            <!-- Coluna direita: XML -->
-                            <DockPanel Grid.Column="2">
-                                <TextBlock DockPanel.Dock="Top" Text="XML" FontWeight="SemiBold" Padding="4,2" Background="#EEE"/>
+                            </TabItem>
+                            <TabItem Header="XML">
                                 <TextBox IsReadOnly="True" FontFamily="Consolas"
                                          Text="{Binding SelectedEvent.Xml}" TextWrapping="Wrap"
                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                            </DockPanel>
-                        </Grid>
+                            </TabItem>
+                        </TabControl>
                     </DockPanel>
                 </Border>
 

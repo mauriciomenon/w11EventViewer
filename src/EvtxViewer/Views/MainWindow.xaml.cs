@@ -78,6 +78,19 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Lazy loading: ao rolar perto do fim da grid, promove mais uma pagina do buffer.</summary>
+    private void OnEventsScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (!_vm.HasMoreToLoad) return;
+        if (e.VerticalOffset <= 0 || e.ViewportHeight <= 0) return;
+        // Dispara quando faltam <= 2 telas para o fim do que esta visivel.
+        double remaining = e.ExtentHeight - (e.VerticalOffset + e.ViewportHeight);
+        if (remaining <= e.ViewportHeight * 2)
+        {
+            _vm.PromotePage();
+        }
+    }
+
     private void OnCopyRowCsv(object sender, RoutedEventArgs e)
     {
         if (_vm.SelectedEvent is null) return;
