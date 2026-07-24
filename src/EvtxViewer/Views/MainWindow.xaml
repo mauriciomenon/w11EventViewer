@@ -100,10 +100,12 @@
 
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
 
-            <!-- Coluna 2: EventIDs visiveis (frequencia decrescente) -->
+            <!-- Coluna 2: EventIDs visiveis (frequencia decrescente). Click = filtrar por ID. -->
             <DockPanel Grid.Column="2">
                 <TextBlock DockPanel.Dock="Top" Text="IDs na tela" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
-                <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11">
+                <TextBlock DockPanel.Dock="Top" Text="clique p/ filtrar por ID" FontSize="10" Opacity="0.6" Padding="6,2"/>
+                <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11"
+                         MouseDoubleClick="OnIdDoubleClick">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding Display}"/>
@@ -126,16 +128,23 @@
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
+                                <RowDefinition/><RowDefinition/>
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="Buscar:" Margin="0,2"/>
                             <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="ID(s):" Margin="0,2"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Não contém:" Margin="0,2"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="ID(s):" Margin="0,2"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Ex: 7103 ou 7103,4624"/>
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Source:" Margin="0,2"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
-                            <ItemsControl Grid.Row="3" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Source:" Margin="0,2"/>
+                            <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Min ocorr.:" Margin="0,2"/>
+                            <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
+                            <TextBlock Grid.Row="5" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
+                            <ItemsControl Grid.Row="5" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SeverityToggle}">
@@ -146,7 +155,9 @@
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                             <Button Content="Aplicar" Command="{Binding ApplyFilterCommand}" Padding="8,2"/>
-                            <Button Content="Limpar" Command="{Binding ClearFilterCommand}" Padding="8,2"/>
+                            <Button Content="Desfazer" Command="{Binding UndoFilterCommand}" Padding="8,2" Margin="6,0,0,0"
+                                    ToolTip="Restaura os filtros antes do ultimo clique num ID"/>
+                            <Button Content="Limpar" Command="{Binding ClearFilterCommand}" Padding="8,2" Margin="6,0,0,0"/>
                             <ToggleButton x:Name="ColumnPickerBtn" Content="Colunas ▾" Padding="8,2" Margin="6,0,0,0"/>
                             <Popup IsOpen="{Binding IsChecked, ElementName=ColumnPickerBtn}"
                                    PlacementTarget="{Binding ElementName=ColumnPickerBtn}" StaysOpen="False" AllowsTransparency="True">

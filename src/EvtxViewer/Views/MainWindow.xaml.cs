@@ -70,6 +70,14 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
+    private void OnIdDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is ListBox lb && lb.SelectedItem is EventIdCount ec)
+        {
+            _vm.FilterByIdCommand.Execute(ec);
+        }
+    }
+
     private void OnCopyRowCsv(object sender, RoutedEventArgs e)
     {
         if (_vm.SelectedEvent is null) return;

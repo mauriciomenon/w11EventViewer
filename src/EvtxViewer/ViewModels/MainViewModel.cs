@@ -31,8 +31,10 @@ public sealed class MainViewModel : ViewModelBase
 
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
+    private string _excludeText = string.Empty;
     private string _idFilterText = string.Empty;
     private string _providerFilterText = string.Empty;
+    private int _minOccurrences;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
     private string _filterDescription = "sem filtro";
     private bool _isLoading;
@@ -56,8 +58,14 @@ public sealed class MainViewModel : ViewModelBase
         get => _searchText;
         set { if (!Set(ref _searchText, value)) return; if (_autoApplyFilter) _searchDebounce.IsEnabled = true; }
     }
+    public string ExcludeText
+    {
+        get => _excludeText;
+        set { if (!Set(ref _excludeText, value)) return; if (_autoApplyFilter) _searchDebounce.IsEnabled = true; }
+    }
     public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
     public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
+    public int MinOccurrences { get => _minOccurrences; set { if (Set(ref _minOccurrences, value) && _autoApplyFilter) RefreshFilter(); } }
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
@@ -87,6 +95,8 @@ public sealed class MainViewModel : ViewModelBase
     public ICommand RefreshCommand { get; }
     public ICommand ApplyFilterCommand { get; }
     public ICommand ClearFilterCommand { get; }
+    public ICommand UndoFilterCommand { get; }
+    public ICommand FilterByIdCommand { get; }
     public ICommand ExportCsvCommand { get; }
     public ICommand ExportJsonCommand { get; }
     public ICommand CancelLoadCommand { get; }
@@ -123,6 +133,8 @@ public sealed class MainViewModel : ViewModelBase
         RefreshCommand = new RelayCommand(_ => ReloadLast(), _ => _lastLoad != null && !IsLoading);
         ApplyFilterCommand = new RelayCommand(_ => RefreshFilter());
         ClearFilterCommand = new RelayCommand(_ => ClearFilter());
+        UndoFilterCommand = new RelayCommand(_ => UndoFilter(), _ => _undoSnapshot != null);
+        FilterByIdCommand = new RelayCommand(p => FilterById(p));
         ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => Events.Count > 0);
         ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => Events.Count > 0);
         CancelLoadCommand = new RelayCommand(_ => _cts?.Cancel(), _ => IsLoading);
@@ -373,16 +385,40 @@ public sealed class MainViewModel : ViewModelBase
         return new EventFilter
         {
             SearchText = _searchText ?? string.Empty,
+            ExcludeText = _excludeText ?? string.Empty,
             EventIds = EventFilter.ParseIds(_idFilterText),
             Severities = sevs.Count == EventLevel.AllSeverities.Count ? null : sevs,
             Providers = providers
         };
     }
 
-    private bool FilterPredicate(object item) => item is EventRecord e && BuildFilter().Matches(e);
+    /// <summary>Snapshot de IDs validos para MinOccurrences (computado no RefreshFilter).</summary>
+    private IReadOnlySet<int>? _idsAboveMin;
+
+    private bool FilterPredicate(object item)
+    {
+        if (item is not EventRecord e) return false;
+        var f = BuildFilter();
+        if (!f.Matches(e)) return false;
+        // MinOccurrences: mantem so eventos cujo ID tem >= N ocorrencias no total carregado.
+        if (_minOccurrences > 0 && _idsAboveMin is { } valid && !valid.Contains(e.EventId))
+            return false;
+        return true;
+    }
 
     public void RefreshFilter()
     {
+        // Pre-computa set de IDs que atingem o minimo de ocorrencias (sobre todos os Events).
+        if (_minOccurrences > 0)
+        {
+            var counts = new Dictionary<int, int>();
+            foreach (var e in Events)
+                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+            _idsAboveMin = counts.Where(kv => kv.Value >= _minOccurrences)
+                                 .Select(kv => kv.Key).ToHashSet();
+        }
+        else _idsAboveMin = null;
+
         EventsView.Refresh();
         UpdateCounts();
         UpdateVisibleEventIds();
@@ -413,11 +449,62 @@ public sealed class MainViewModel : ViewModelBase
 
     private void ClearFilter()
     {
-        _searchText = string.Empty; _idFilterText = string.Empty; _providerFilterText = string.Empty;
-        OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
+        _searchText = string.Empty; _excludeText = string.Empty;
+        _idFilterText = string.Empty; _providerFilterText = string.Empty;
+        _minOccurrences = 0;
+        OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
+        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
+        OnPropertyChanged(nameof(MinOccurrences));
         foreach (var t in SeverityToggles) t.IsChecked = true;
         _criticalChecked = _errorChecked = _warningChecked = _infoChecked = _verboseChecked = true;
+        _undoSnapshot = null;
         RefreshFilter();
+    }
+
+    /// <summary>Snapshot dos filtros para permitir "Desfazer" (ex: apos clicar num ID).</summary>
+    private FilterSnapshot? _undoSnapshot;
+
+    /// <summary>Salva estado atual dos filtros para permitir desfazer.</summary>
+    private void SnapshotForUndo()
+    {
+        _undoSnapshot = new FilterSnapshot
+        {
+            SearchText = _searchText,
+            ExcludeText = _excludeText,
+            IdFilterText = _idFilterText,
+            ProviderFilterText = _providerFilterText,
+            MinOccurrences = _minOccurrences,
+            SeverityToggles = SeverityToggles.Select(t => t.IsChecked).ToArray()
+        };
+        OnPropertyChanged(nameof(UndoFilterCommand));
+    }
+
+    /// <summary>Restaura o estado anterior dos filtros (botao Desfazer).</summary>
+    private void UndoFilter()
+    {
+        if (_undoSnapshot is null) return;
+        var s = _undoSnapshot;
+        _searchText = s.SearchText; _excludeText = s.ExcludeText;
+        _idFilterText = s.IdFilterText; _providerFilterText = s.ProviderFilterText;
+        _minOccurrences = s.MinOccurrences;
+        OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
+        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
+        OnPropertyChanged(nameof(MinOccurrences));
+        for (int i = 0; i < SeverityToggles.Count && i < s.SeverityToggles.Length; i++)
+            SeverityToggles[i].IsChecked = s.SeverityToggles[i];
+        _undoSnapshot = null;
+        OnPropertyChanged(nameof(UndoFilterCommand));
+        RefreshFilter();
+    }
+
+    /// <summary>Clica num EventID da caixa lateral: filtra so por ele (snapshot p/ desfazer).</summary>
+    private void FilterById(object? param)
+    {
+        if (param is EventIdCount ec)
+        {
+            SnapshotForUndo();
+            IdFilterText = ec.EventId.ToString();
+        }
     }
 
     private void Export(string ext)
@@ -512,4 +599,15 @@ public sealed class EventIdCount(int id, int count) : ViewModelBase
     public int EventId { get; } = id;
     public int Count { get; } = count;
     public string Display => $"{EventId,-8} {Count,6}";
+}
+
+/// <summary>Snapshot imutavel dos filtros para "Desfazer".</summary>
+internal sealed class FilterSnapshot
+{
+    public string SearchText { get; init; } = string.Empty;
+    public string ExcludeText { get; init; } = string.Empty;
+    public string IdFilterText { get; init; } = string.Empty;
+    public string ProviderFilterText { get; init; } = string.Empty;
+    public int MinOccurrences { get; init; }
+    public bool[] SeverityToggles { get; init; } = [];
 }

@@ -11,6 +11,9 @@ public sealed record EventFilter
     /// <summary>Texto livre (case-insensitive). Se vazio, nao filtra.</summary>
     public string SearchText { get; init; } = string.Empty;
 
+    /// <summary>Texto a EXCLUIR (case-insensitive). Se vazio, nao exclui.</summary>
+    public string ExcludeText { get; init; } = string.Empty;
+
     /// <summary>IDs exatos. Null ou vazio = nao filtra.</summary>
     public IReadOnlySet<int>? EventIds { get; init; }
 
@@ -28,6 +31,7 @@ public sealed record EventFilter
 
     public bool IsEmpty =>
         string.IsNullOrWhiteSpace(SearchText)
+        && string.IsNullOrWhiteSpace(ExcludeText)
         && (EventIds is null || EventIds.Count == 0)
         && (Severities is null || Severities.Count == 0)
         && (Providers is null || Providers.Count == 0)
@@ -54,17 +58,27 @@ public sealed record EventFilter
 
         if (!string.IsNullOrEmpty(SearchText))
         {
-            var needle = SearchText.AsSpan();
-            // Busca em campos de alto valor primeiro; XML so se necessario.
-            if (!e.ProviderName.Contains(SearchText, StringComparison.OrdinalIgnoreCase)
-                && !(e.Message?.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ?? false)
-                && !e.Xml.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase))
-            {
+            // Contem busca: precisa achar em algum dos campos.
+            if (!MatchesText(e, SearchText))
                 return false;
-            }
+        }
+
+        if (!string.IsNullOrEmpty(ExcludeText))
+        {
+            // Nao contem: se achar em qualquer campo, rejeita.
+            if (MatchesText(e, ExcludeText))
+                return false;
         }
 
         return true;
+    }
+
+    /// <summary>True se o texto aparece em Provider/Message/XML (case-insensitive).</summary>
+    private static bool MatchesText(EventRecord e, string text)
+    {
+        return e.ProviderName.Contains(text, StringComparison.OrdinalIgnoreCase)
+            || (e.Message?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)
+            || e.Xml.Contains(text, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Descricao legivel do filtro para a status bar.</summary>
@@ -86,6 +100,8 @@ public sealed record EventFilter
             parts.Add("ate<=" + t.ToString("yyyy-MM-dd HH:mm"));
         if (!string.IsNullOrWhiteSpace(SearchText))
             parts.Add("busca=\"" + SearchText + "\"");
+        if (!string.IsNullOrWhiteSpace(ExcludeText))
+            parts.Add("NAOcontem=\"" + ExcludeText + "\"");
         return string.Join(" AND ", parts);
     }
 
@@ -101,5 +117,31 @@ public sealed record EventFilter
                 ids.Add(id);
         }
         return ids.Count == 0 ? null : ids;
+    }
+
+    /// <summary>
+    /// Filtra eventos mantendo apenas aqueles cujo EventId aparece >= minOccurrences vezes
+    /// na colecao. Filtro pos-predicado (depende do todo, nao por-evento isolado).
+    /// minOccurrences <= 0 nao filtra nada.
+    /// </summary>
+    public static IEnumerable<EventRecord> KeepIdsWithMinOccurrences(
+        IEnumerable<EventRecord> events, int minOccurrences)
+    {
+        if (minOccurrences <= 0)
+        {
+            foreach (var e in events) yield return e;
+            yield break;
+        }
+
+        // Primeira passagem: conta ocorrencias por ID.
+        var counts = new Dictionary<int, int>();
+        var materialized = events.ToList();
+        foreach (var e in materialized)
+            counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+
+        // Segunda passagem: mantem apenas eventos cujo ID alcancou o minimo.
+        foreach (var e in materialized)
+            if (counts[e.EventId] >= minOccurrences)
+                yield return e;
     }
 }

@@ -148,6 +148,77 @@ public class EventFilterTests
         Assert.True(f.Matches(Make(provider: "Microsoft-Windows-Kernel-General")));
     }
 
+    // ---- ExcludeText (nao contem) ----
+
+    [Fact]
+    public void Matches_exclude_text_rejeita_eventos_que_contem()
+    {
+        var f = new EventFilter { ExcludeText = "ruído" };
+        Assert.False(f.Matches(Make(message: "evento com ruído aqui")));
+        Assert.True(f.Matches(Make(message: "evento relevante")));
+    }
+
+    [Fact]
+    public void Matches_exclude_text_case_insensitive()
+    {
+        var f = new EventFilter { ExcludeText = "RUIDO" };
+        Assert.False(f.Matches(Make(message: "tem ruido")));
+    }
+
+    [Fact]
+    public void Matches_exclude_vazio_deixa_passar_tudo()
+    {
+        var f = new EventFilter { ExcludeText = "" };
+        Assert.True(f.Matches(Make(message: "qualquer coisa")));
+    }
+
+    [Fact]
+    public void Matches_busca_e_exclude_combinam()
+    {
+        // buscar "erro" E excluir "ignorar"
+        var f = new EventFilter { SearchText = "erro", ExcludeText = "ignorar" };
+        Assert.True(f.Matches(Make(message: "erro critico")));           // tem erro, nao tem ignorar
+        Assert.False(f.Matches(Make(message: "erro: ignorar")));          // tem ambos -> rejeitado
+        Assert.False(f.Matches(Make(message: "tudo ok")));               // nao tem erro -> rejeitado
+    }
+
+    [Fact]
+    public void Description_inclui_exclude_text()
+    {
+        var f = new EventFilter { ExcludeText = "spam" };
+        var desc = f.Description();
+        Assert.Contains("NAOcontem=\"spam\"", desc);
+    }
+
+    // ---- Filtro por ocorrências de ID (mapa de contagens) ----
+
+    [Fact]
+    public void FilterByMinOccurrences_remove_ids_abaixo_do_limite()
+    {
+        var events = new[]
+        {
+            Make(id: 1), Make(id: 1), Make(id: 1),   // ID 1: 3x
+            Make(id: 2), Make(id: 2),                 // ID 2: 2x
+            Make(id: 3)                               // ID 3: 1x
+        };
+
+        var kept = EventFilter.KeepIdsWithMinOccurrences(events, minOccurrences: 2).ToList();
+
+        // Mantem todos eventos cujo ID aparece >= 2x (3 do ID 1 + 2 do ID 2 = 5).
+        // ID 3 (1x) foi removido integralmente.
+        Assert.Equal(5, kept.Count);
+        Assert.All(kept, e => Assert.NotEqual(3, e.EventId));
+        Assert.DoesNotContain(kept, e => e.EventId == 3);
+    }
+
+    [Fact]
+    public void FilterByMinOccurrences_zero_mantem_tudo()
+    {
+        var events = new[] { Make(id: 1), Make(id: 2) };
+        var kept = EventFilter.KeepIdsWithMinOccurrences(events, minOccurrences: 0).ToList();
+        Assert.Equal(2, kept.Count);
+    }
+
     // ---- Matches: intervalo de tempo ----
 
     [Fact]
