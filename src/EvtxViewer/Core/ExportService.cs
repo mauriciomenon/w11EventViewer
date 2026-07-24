@@ -14,6 +14,7 @@ public static class ExportService
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
@@ -52,30 +53,10 @@ public static class ExportService
 
     public static void ToJson(IEnumerable<EventRecord> events, string path)
     {
+        // Serializa a colecao inteira de uma vez. Mais simples e correto que
+        // escrever manualmente no Utf8JsonWriter. Stream-based via SerializeAsync.
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
-        using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
-        writer.WriteStartArray();
-        foreach (var e in events)
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("recordId", e.RecordId);
-            writer.WriteString("timeCreated", e.TimeCreated);
-            writer.WriteString("providerName", e.ProviderName);
-            writer.WriteNumber("eventId", e.EventId);
-            if (e.Qualifiers.HasValue) writer.WriteNumber("qualifiers", e.Qualifiers.Value);
-            writer.WriteNumber("level", e.Level);
-            writer.WriteString("levelDisplayName", e.LevelDisplayName);
-            writer.WriteString("logName", e.LogName);
-            writer.WriteString("machineName", e.MachineName);
-            writer.WriteString("userName", e.UserName);
-            if (e.Opcode.HasValue) writer.WriteNumber("opcode", e.Opcode.Value);
-            if (e.Task.HasValue) writer.WriteNumber("task", e.Task.Value);
-            writer.WriteString("message", e.Message ?? "");
-            writer.WriteRawValue("\"xml\":" + JsonSerializer.Serialize(e.Xml, JsonOpts)[..^0], skipInputValidation: true);
-            writer.WriteEndObject();
-        }
-        writer.WriteEndArray();
-        writer.Flush();
+        JsonSerializer.Serialize(stream, events, JsonOpts);
     }
 
     /// <summary>Escape RFC4180: envolve em aspas se tem virgula, aspas ou newline; dobra aspas.</summary>
