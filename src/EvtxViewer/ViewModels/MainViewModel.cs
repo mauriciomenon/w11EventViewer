@@ -422,10 +422,12 @@ public sealed class MainViewModel : ViewModelBase
 
     private void Export(string ext)
     {
+        // Timestamp ISO ate minuto (sem ":" que e ilegal em nomes de arquivo no Windows).
+        var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
         var dlg = new SaveFileDialog
         {
             Filter = ext == ".csv" ? "CSV (*.csv)|*.csv" : "JSON (*.json)|*.json",
-            FileName = "eventos_filtrados" + ext
+            FileName = $"eventos_filtrados_{stamp}{ext}"
         };
         if (dlg.ShowDialog() != true) return;
         var filtered = EventsView.OfType<EventRecord>().ToList();
