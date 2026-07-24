@@ -105,7 +105,18 @@
                 <TextBlock DockPanel.Dock="Top" Text="IDs na tela" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
                 <TextBlock DockPanel.Dock="Top" Text="clique p/ filtrar por ID" FontSize="10" Opacity="0.6" Padding="6,2"/>
                 <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11"
-                         MouseDoubleClick="OnIdDoubleClick">
+                         MouseDoubleClick="OnIdDoubleClick"
+                         AlternationCount="2">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="6,1"/>
+                            <Style.Triggers>
+                                <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                    <Setter Property="Background" Value="#F2F2F2"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding Display}"/>
@@ -213,8 +224,17 @@
                 <Border Grid.Row="0" Background="#FAFAFA">
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Top" Text="Detalhes do evento" FontWeight="Bold" Padding="8,4"/>
-                        <TabControl Padding="6">
-                            <TabItem Header="Amigavel">
+                        <!-- Descricao + XML lado a lado (nao abas) -->
+                        <Grid Margin="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="5"/>
+                                <ColumnDefinition Width="1.4*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Coluna esquerda: Descricao -->
+                            <DockPanel Grid.Column="0">
+                                <TextBlock DockPanel.Dock="Top" Text="Descricao" FontWeight="SemiBold" Padding="4,2" Background="#EEE"/>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4">
                                     <StackPanel DataContext="{Binding SelectedEvent}">
                                         <Label FontWeight="Bold" Content="Mensagem"/>
@@ -232,13 +252,18 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </ScrollViewer>
-                            </TabItem>
-                            <TabItem Header="XML">
+                            </DockPanel>
+
+                            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
+
+                            <!-- Coluna direita: XML -->
+                            <DockPanel Grid.Column="2">
+                                <TextBlock DockPanel.Dock="Top" Text="XML" FontWeight="SemiBold" Padding="4,2" Background="#EEE"/>
                                 <TextBox IsReadOnly="True" FontFamily="Consolas"
                                          Text="{Binding SelectedEvent.Xml}" TextWrapping="Wrap"
                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                            </TabItem>
-                        </TabControl>
+                            </DockPanel>
+                        </Grid>
                     </DockPanel>
                 </Border>
 

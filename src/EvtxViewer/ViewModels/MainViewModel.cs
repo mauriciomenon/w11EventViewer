@@ -429,9 +429,17 @@ public sealed class MainViewModel : ViewModelBase
 
     private void UpdateVisibleEventIds()
     {
+        // Itera sobre Events (bruto) aplicando o filtro uma unica vez - evita
+        // reentrar no FilterPredicate via EventsView.OfType (caro em grandes listas).
+        var filter = BuildFilter();
         var counts = new Dictionary<int, int>();
-        foreach (var e in EventsView.OfType<EventRecord>())
+        foreach (var e in Events)
+        {
+            if (!filter.Matches(e)) continue;
+            if (_minOccurrences > 0 && _idsAboveMin is { } valid && !valid.Contains(e.EventId))
+                continue;
             counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+        }
         VisibleEventIds.Clear();
         foreach (var kv in counts.OrderByDescending(x => x.Value))
             VisibleEventIds.Add(new EventIdCount(kv.Key, kv.Value));
