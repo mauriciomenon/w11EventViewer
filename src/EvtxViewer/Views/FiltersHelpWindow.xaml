@@ -1,0 +1,18 @@
+<Window x:Class="EvtxViewer.Views.FiltersHelpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Filtros personalizados" Height="500" Width="640"
+        WindowStartupLocation="CenterOwner" FontSize="13">
+    <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Margin="10,8"
+                   Text="Lista de todos os filtros personalizados. Clique em 'Copiar tudo' para levar os IDs."
+                   TextWrapping="Wrap"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="8">
+            <Button Content="Copiar tudo" Click="OnCopyAll" Padding="10,4"/>
+            <Button Content="Fechar" Click="OnClose" Padding="10,4" Margin="6,0,0,0" IsCancel="True"/>
+        </StackPanel>
+        <TextBox x:Name="ContentBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 Margin="8" TextWrapping="Wrap"/>
+    </DockPanel>
+</Window>

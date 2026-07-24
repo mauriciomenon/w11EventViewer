@@ -6,6 +6,15 @@
     <Application.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityInverseConverter x:Key="BoolToVisInv"/>
+
+        <!-- ContextMenu "Copiar" reusavel: usa handler estatico via x:Static-like attached command. -->
+        <ContextMenu x:Key="CopyMenu">
+            <MenuItem Header="Copiar texto" Command="{x:Static ApplicationCommands.Copy}"/>
+        </ContextMenu>
+
+        <Style TargetType="TextBlock">
+            <Setter Property="ContextMenu" Value="{StaticResource CopyMenu}"/>
+        </Style>
         <Style TargetType="Button">
             <Setter Property="Padding" Value="8,4"/>
             <Setter Property="Margin" Value="2"/>

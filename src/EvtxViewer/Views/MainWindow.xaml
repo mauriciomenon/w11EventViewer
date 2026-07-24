@@ -20,6 +20,7 @@
         <Menu DockPanel.Dock="Top">
             <MenuItem Header="_Arquivo">
                 <MenuItem Header="_Abrir arquivo .evtx..." Command="{Binding OpenCommand}" InputGestureText="Ctrl+O"/>
+                <MenuItem Header="Carregar _maquina local (System)" Command="{Binding LoadLocalCommand}"/>
                 <Separator/>
                 <MenuItem Header="_Exportar CSV..." Command="{Binding ExportCsvCommand}"/>
                 <MenuItem Header="Exportar _JSON..." Command="{Binding ExportJsonCommand}"/>
@@ -32,6 +33,7 @@
             </MenuItem>
             <MenuItem Header="_Ajuda">
                 <MenuItem Header="_Sobre" Command="{Binding ShowAboutCommand}"/>
+                <MenuItem Header="Lista de _filtros personalizados..." Click="OnShowFiltersHelp"/>
             </MenuItem>
         </Menu>
 
@@ -39,10 +41,12 @@
         <ToolBarTray DockPanel.Dock="Top">
             <ToolBar Band="0" BandIndex="0">
                 <Button Content="📂 Abrir .evtx" Command="{Binding OpenCommand}" Padding="8,4" FontWeight="SemiBold"/>
+                <Button Content="🖥️ Máquina local" Command="{Binding LoadLocalCommand}" Padding="8,4" ToolTip="Carrega log System da máquina local"/>
                 <Separator/>
                 <Button Content="💾 CSV" Command="{Binding ExportCsvCommand}" Padding="8,4"/>
                 <Button Content="💾 JSON" Command="{Binding ExportJsonCommand}" Padding="8,4"/>
                 <Separator/>
+                <Button Content="🔄 Atualizar" Command="{Binding RefreshCommand}" Padding="8,4" ToolTip="Recarrega o log/filtro atual"/>
                 <Button Content="⛔ Cancelar" Command="{Binding CancelLoadCommand}" Padding="8,4"/>
             </ToolBar>
             <ToolBar Band="0" BandIndex="1">
@@ -71,21 +75,23 @@
         <!-- Grid principal: 3 colunas -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="280"/>
+                <ColumnDefinition Width="230"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="140"/>
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="5"/>
-                <ColumnDefinition Width="420"/>
+                <ColumnDefinition Width="400"/>
             </Grid.ColumnDefinitions>
 
             <!-- Coluna 1: Arvore de logs -->
             <DockPanel Grid.Column="0">
                 <TextBlock DockPanel.Dock="Top" Text="Logs" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
-                <TreeView ItemsSource="{Binding LogTree}" Margin="0,1,0,0">
+                <TreeView ItemsSource="{Binding LogTree}" Margin="0,1,0,0"
+                          SelectedItemChanged="OnLogNodeSelected">
                     <TreeView.ItemContainerStyle>
                         <Style TargetType="TreeViewItem">
                             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
-                            <EventSetter Event="MouseDoubleClick" Handler="OnLogNodeDoubleClick"/>
                             <EventSetter Event="Expanded" Handler="OnLogNodeExpanded"/>
                         </Style>
                     </TreeView.ItemContainerStyle>
@@ -94,8 +100,22 @@
 
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
 
-            <!-- Coluna 2: Filtros + Grid -->
+            <!-- Coluna 2: EventIDs visiveis (frequencia decrescente) -->
             <DockPanel Grid.Column="2">
+                <TextBlock DockPanel.Dock="Top" Text="IDs na tela" FontWeight="Bold" Padding="6,4" Background="#F0F0F0"/>
+                <ListBox ItemsSource="{Binding VisibleEventIds}" FontFamily="Consolas" FontSize="11">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Display}"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"/>
+
+            <!-- Coluna 4: Filtros + Grid -->
+            <DockPanel Grid.Column="4">
                 <Border DockPanel.Dock="Top" Background="#F7F7F7" Padding="6">
                     <StackPanel>
                         <TextBlock Text="Filtros" FontWeight="Bold" Margin="0,0,0,4"/>
@@ -151,6 +171,11 @@
                           CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
                           GridLinesVisibility="Horizontal" BorderBrush="#DDD" BorderThickness="0,1"
                           ColumnHeaderHeight="26" RowHeight="22">
+                    <DataGrid.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Copiar linha (CSV)" Click="OnCopyRowCsv"/>
+                        </ContextMenu>
+                    </DataGrid.ContextMenu>
                     <DataGrid.Columns>
                         <DataGridTextColumn x:Name="ColRecordId" Header="#" Binding="{Binding RecordId}" Width="70"/>
                         <DataGridTextColumn x:Name="ColTimeCreated" Header="Hora" Binding="{Binding TimeCreated, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="140"/>
@@ -164,10 +189,10 @@
                 </DataGrid>
             </DockPanel>
 
-            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"/>
+            <GridSplitter Grid.Column="5" Width="5" HorizontalAlignment="Stretch"/>
 
-            <!-- Coluna 3: Detalhes + Log de erros -->
-            <Grid Grid.Column="4">
+            <!-- Coluna 6: Detalhes + Log de erros -->
+            <Grid Grid.Column="6">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="5"/>

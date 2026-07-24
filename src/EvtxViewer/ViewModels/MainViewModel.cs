@@ -26,6 +26,8 @@ public sealed class MainViewModel : ViewModelBase
         IsEnabled = false
     };
     private readonly TaskScheduler _uiScheduler = TaskScheduler.FromCurrentSynchronizationContext();
+    /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
+    private LoadRequest? _lastLoad;
 
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
@@ -81,6 +83,8 @@ public sealed class MainViewModel : ViewModelBase
 
     public ICommand OpenCommand { get; }
     public ICommand OpenChannelCommand { get; }
+    public ICommand LoadLocalCommand { get; }
+    public ICommand RefreshCommand { get; }
     public ICommand ApplyFilterCommand { get; }
     public ICommand ClearFilterCommand { get; }
     public ICommand ExportCsvCommand { get; }
@@ -115,6 +119,8 @@ public sealed class MainViewModel : ViewModelBase
 
         OpenCommand = new RelayCommand(_ => OpenFile());
         OpenChannelCommand = new RelayCommand(OpenChannelNode);
+        LoadLocalCommand = new RelayCommand(_ => LoadLocalMachine());
+        RefreshCommand = new RelayCommand(_ => ReloadLast(), _ => _lastLoad != null && !IsLoading);
         ApplyFilterCommand = new RelayCommand(_ => RefreshFilter());
         ClearFilterCommand = new RelayCommand(_ => ClearFilter());
         ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => Events.Count > 0);
@@ -141,19 +147,52 @@ public sealed class MainViewModel : ViewModelBase
     private void BuildLogTree()
     {
         LogTree.Clear();
+
+        // 1. Logs do Windows (channels classicos)
         var winLogs = new LogNode("Logs do Windows", isGroup: true);
-        foreach (var c in new[] { "Application", "Security", "Setup", "System", "ForwardedEvents" })
-            winLogs.Children.Add(new LogNode(c, channelName: c));
+        winLogs.Children.Add(new LogNode("Aplicativo", channelName: "Application"));
+        winLogs.Children.Add(new LogNode("Seguranca", channelName: "Security"));
+        winLogs.Children.Add(new LogNode("Instalacao", channelName: "Setup"));
+        winLogs.Children.Add(new LogNode("Sistema", channelName: "System"));
+        winLogs.Children.Add(new LogNode("Eventos Encaminhados", channelName: "ForwardedEvents"));
         LogTree.Add(winLogs);
 
-        var admin = new LogNode("Eventos Administrativos", isGroup: true);
-        admin.Children.Add(new LogNode("Todos os Admin", channelName: null, customQuery: "Admin"));
-        LogTree.Add(admin);
+        // 2. Filtros personalizados de seguranca (Security) com nomes descritivos
+        var security = new LogNode("Filtros de Seguranca", isGroup: true);
+        security.Children.Add(new LogNode("Logons e autenticacoes",
+            channelName: "Security", filterIds: "4624,4625,4634,4647,4648,4672,4778,4779",
+            description: "Sucesso/falha de logon, logoff, logon remoto (RDP), logon com privilegios especiais."));
+        security.Children.Add(new LogNode("Mudancas de permissao de usuarios e grupos",
+            channelName: "Security", filterIds: "4670,4715,4716,4720,4722,4724,4726,4728,4730,4732,4734,4738,4740,4767,4780,4794",
+            description: "Permissoes alteradas, contas criadas/habilitadas/desativadas/excluidas, mudancas em grupos."));
+        security.Children.Add(new LogNode("Criacao e termino de processos",
+            channelName: "Security", filterIds: "4688,4689",
+            description: "Auditoria de processo iniciado e finalizado (requer audit policy de Process Creation)."));
+        security.Children.Add(new LogNode("Acesso a arquivos e pastas",
+            channelName: "Security", filterIds: "4656,4658,4660,4663",
+            description: "Tentativas de abrir/ler/gravar/excluir objetos (requer SACL configurada no objeto)."));
+        security.Children.Add(new LogNode("Compartilhamento de rede",
+            channelName: "Security", filterIds: "5140,5142,5143,5144,5145",
+            description: "Criacao/alteracao/exclusao de compartilhamentos e acessos a arquivos via rede."));
+        security.Children.Add(new LogNode("Politicas e direitos de conta",
+            channelName: "Security", filterIds: "4703,4704,4713,4717,4718,4719,4826",
+            description: "Mudancas em direitos de usuario, politicas de auditoria e politica de seguranca."));
+        LogTree.Add(security);
 
-        var perm = new LogNode("Mudancas de Permissao", isGroup: true);
-        perm.Children.Add(new LogNode("4670,4715,4716...", channelName: null, customQuery: "Perm"));
-        LogTree.Add(perm);
+        // 3. Filtros personalizados de Sistema
+        var sysFilters = new LogNode("Filtros de Sistema", isGroup: true);
+        sysFilters.Children.Add(new LogNode("Falhas de servicos e drivers",
+            channelName: "System", filterIds: "7000,7001,7002,7009,7022,7023,7024,7026,7031,7034,7036,7041",
+            description: "Servicos que falharam ao iniciar, pararam inesperadamente ou travaram."));
+        sysFilters.Children.Add(new LogNode("Erros criticos de kernel",
+            channelName: "System", filterIds: "41,1001,6008",
+            description: "Reinicios inesperados (BugCheck), Kernel-Power, desligamentos sujos."));
+        sysFilters.Children.Add(new LogNode("Tempo de atividade do sistema",
+            channelName: "System", filterIds: "6005,6006,6008,6013",
+            description: "Eventos de inicio/fim de evento (log), estimativa de uptime."));
+        LogTree.Add(sysFilters);
 
+        // 4. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir)
         var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true);
         LogTree.Add(apps);
     }
@@ -187,11 +226,12 @@ public sealed class MainViewModel : ViewModelBase
     }
 
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
-    private void StartLoad(Func<IEnumerable<EventRecord>> producer, string label)
+    private void StartLoad(Func<IEnumerable<EventRecord>> producer, string label, LoadRequest? request = null)
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
+        _lastLoad = request;
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
 
         Events.Clear();
@@ -236,7 +276,17 @@ public sealed class MainViewModel : ViewModelBase
             }
             StatusText = $"{Events.Count:N0} eventos carregados.";
             Log($"Carga OK: {Events.Count} eventos.");
+
+            // Aplica filtro personalizado de IDs (se a carga veio de um no de filtro).
+            if (!string.IsNullOrEmpty(_pendingFilterIds))
+            {
+                IdFilterText = _pendingFilterIds!;
+                Log("Filtro personalizado aplicado: " + _pendingFilterIds);
+                if (!string.IsNullOrEmpty(_pendingDescription))
+                    Log("Desc: " + _pendingDescription);
+            }
             RefreshFilter();
+            UpdateVisibleEventIds();
         }, _uiScheduler);
     }
 
@@ -250,15 +300,59 @@ public sealed class MainViewModel : ViewModelBase
         if (dlg.ShowDialog() != true) return;
         var path = dlg.FileName;
         Log($"Abrindo arquivo: {path}");
-        StartLoad(() => _reader.Read(path, _cts!.Token), Path.GetFileName(path));
+        StartLoad(() => _reader.Read(path, _cts!.Token), Path.GetFileName(path),
+            new LoadRequest { Kind = LoadKind.File, Source = path });
     }
 
     private void OpenChannelNode(object? param)
     {
         if (param is not LogNode node || string.IsNullOrEmpty(node.ChannelName)) return;
         var channel = node.ChannelName!;
-        Log($"Lendo channel ao vivo: {channel}");
-        StartLoad(() => _reader.ReadChannel(channel, _cts!.Token), channel);
+
+        // Filtro personalizado: aplica os IDs apos a carga.
+        if (!string.IsNullOrEmpty(node.FilterIds))
+        {
+            _pendingFilterIds = node.FilterIds;
+            _pendingDescription = node.Description;
+        }
+        else
+        {
+            _pendingFilterIds = null;
+            _pendingDescription = null;
+        }
+
+        Log($"Lendo channel ao vivo: {channel}" +
+            (node.FilterIds != null ? $" (filtro: {node.FilterIds})" : ""));
+        StartLoad(() => _reader.ReadChannel(channel, _cts!.Token), channel,
+            new LoadRequest { Kind = LoadKind.Channel, Source = channel, FilterIds = node.FilterIds });
+    }
+
+    /// <summary>IDs a aplicar apos a proxima carga (filtros personalizados).</summary>
+    private string? _pendingFilterIds;
+    private string? _pendingDescription;
+
+    /// <summary>Carrega o log System da maquina local (botao "Maquina local").</summary>
+    private void LoadLocalMachine()
+    {
+        const string channel = "System";
+        Log("Carregando maquina local: " + channel);
+        StartLoad(() => _reader.ReadChannel(channel, _cts!.Token), channel,
+            new LoadRequest { Kind = LoadKind.Channel, Source = channel });
+    }
+
+    /// <summary>Recarrega a ultima carga (botao "Atualizar").</summary>
+    private void ReloadLast()
+    {
+        if (_lastLoad is null) return;
+        var req = _lastLoad;
+        // Restaura filtro personalizado pendente para re-aplicar apos a carga.
+        _pendingFilterIds = req.FilterIds;
+        Log("Atualizando: " + req.Source);
+        StartLoad(
+            () => req.Kind == LoadKind.File
+                ? _reader.Read(req.Source, _cts!.Token)
+                : _reader.ReadChannel(req.Source, _cts!.Token),
+            req.Source, req);
     }
 
     private EventFilter BuildFilter()
@@ -291,6 +385,20 @@ public sealed class MainViewModel : ViewModelBase
     {
         EventsView.Refresh();
         UpdateCounts();
+        UpdateVisibleEventIds();
+    }
+
+    /// <summary>Caixa lateral: EventIDs presentes na tela atual (frequencia decrescente).</summary>
+    public ObservableCollection<EventIdCount> VisibleEventIds { get; } = [];
+
+    private void UpdateVisibleEventIds()
+    {
+        var counts = new Dictionary<int, int>();
+        foreach (var e in EventsView.OfType<EventRecord>())
+            counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+        VisibleEventIds.Clear();
+        foreach (var kv in counts.OrderByDescending(x => x.Value))
+            VisibleEventIds.Add(new EventIdCount(kv.Key, kv.Value));
     }
 
     private void UpdateCounts()
@@ -337,8 +445,10 @@ public sealed class MainViewModel : ViewModelBase
 
     private void ShowAbout()
     {
-        var msg = $"smin_event_viewer\nVersao: {AppVersion}  Build: {BuildDate}\nAutor: {Author}\n\n" +
-                  $"Leitor de arquivos .evtx e logs do Windows.\n.NET 10 + WPF + wevtapi.dll";
+        var msg = $"smin_event_viewer\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
+                  "Leitor de arquivos .evtx e logs do Windows.\n" +
+                  "Filtros personalizados, export CSV/JSON, leitura ao vivo da maquina local.\n\n" +
+                  "https://gitlab.com/mauricio.menon/smin_event_viewer";
         System.Windows.MessageBox.Show(msg, "Sobre", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
     }
 }
@@ -363,17 +473,41 @@ public sealed class ColumnToggle : ViewModelBase
 public sealed class LogNode : ViewModelBase
 {
     public LogNode(string name, string? channelName = null, bool isGroup = false,
-                   bool isDynamic = false, string? customQuery = null)
+                   bool isDynamic = false, string? customQuery = null,
+                   string? filterIds = null, string? description = null)
     {
         Name = name; ChannelName = channelName; IsGroup = isGroup;
         IsDynamic = isDynamic; CustomQuery = customQuery;
+        FilterIds = filterIds; Description = description;
     }
     public string Name { get; }
     public string? ChannelName { get; }
     public bool IsGroup { get; }
     public bool IsDynamic { get; }
     public string? CustomQuery { get; }
+    /// <summary>Lista de EventIDs separados por virgula para filtros personalizados.</summary>
+    public string? FilterIds { get; }
+    /// <summary>Descricao humana do que o filtro faz (mostrada na caixa de ajuda).</summary>
+    public string? Description { get; }
     public ObservableCollection<LogNode> Children { get; } = [];
     private bool _isExpanded;
     public bool IsExpanded { get => _isExpanded; set => Set(ref _isExpanded, value); }
+}
+
+/// <summary>Descreve uma carga para permitir refresh ("Atualizar").</summary>
+public sealed class LoadRequest
+{
+    public LoadKind Kind { get; init; }
+    public string Source { get; init; } = string.Empty;
+    public string? FilterIds { get; init; }
+}
+
+public enum LoadKind { File, Channel }
+
+/// <summary>Linha da caixa lateral de EventIDs (id + contagem).</summary>
+public sealed class EventIdCount(int id, int count) : ViewModelBase
+{
+    public int EventId { get; } = id;
+    public int Count { get; } = count;
+    public string Display => $"{EventId,-8} {Count,6}";
 }

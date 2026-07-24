@@ -15,6 +15,10 @@ public partial class MainWindow : Window
         _vm = new MainViewModel();
         DataContext = _vm;
 
+        // CommandBinding global na janela: ApplicationCommands.Copy copia o texto
+        // do alvo com foco. Habilita o ContextMenu "Copiar texto" (estilo global).
+        CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, OnCopyExecuted, OnCopyCanExecute));
+
         // Glue: liga cada ColumnToggle do ViewModel a Visibility da DataGridColumn.
         var colByName = new System.Collections.Generic.Dictionary<string, DataGridColumn>
         {
@@ -44,10 +48,9 @@ public partial class MainWindow : Window
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
 
-    private void OnLogNodeDoubleClick(object sender, MouseButtonEventArgs e)
+    private void OnLogNodeSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (sender is TreeViewItem tvi && tvi.DataContext is LogNode node
-            && !node.IsGroup && !string.IsNullOrEmpty(node.ChannelName))
+        if (e.NewValue is LogNode node && !node.IsGroup && !string.IsNullOrEmpty(node.ChannelName))
         {
             _vm.OpenChannelCommand.Execute(node);
         }
@@ -59,5 +62,58 @@ public partial class MainWindow : Window
         {
             _vm.LoadAppServiceLogs();
         }
+    }
+
+    private void OnShowFiltersHelp(object sender, RoutedEventArgs e)
+    {
+        var dlg = new FiltersHelpWindow(_vm.LogTree) { Owner = this };
+        dlg.ShowDialog();
+    }
+
+    private void OnCopyRowCsv(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedEvent is null) return;
+        var r = _vm.SelectedEvent;
+        var fields = new[]
+        {
+            r.RecordId.ToString(),
+            r.TimeCreated.ToString("yyyy-MM-dd HH:mm:ss"),
+            r.ProviderName, r.EventId.ToString(), r.LevelDisplayName,
+            r.LogName, r.MachineName, r.Message ?? ""
+        };
+        var csv = string.Join(",", fields.Select(f => EscapeCsv(f)));
+        try { Clipboard.SetText(csv); } catch { }
+    }
+
+    private static string EscapeCsv(string s)
+    {
+        if (s.IndexOfAny([',', '"', '\r', '\n']) < 0) return s;
+        return "\"" + s.Replace("\"", "\"\"") + "\"";
+    }
+
+    private static void OnCopyCanExecute(object sender, CanExecuteRoutedEventArgs e)
+    {
+        e.CanExecute = GetTargetText(e.Source as DependencyObject) is not null;
+        e.Handled = true;
+    }
+
+    private static void OnCopyExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        var text = GetTargetText(e.Source as DependencyObject);
+        if (string.IsNullOrEmpty(text)) return;
+        try { Clipboard.SetText(text); } catch { }
+        e.Handled = true;
+    }
+
+    private static string? GetTargetText(DependencyObject? source)
+    {
+        if (source is null) return null;
+        return source switch
+        {
+            System.Windows.Controls.TextBox tb => tb.SelectedText.Length > 0 ? tb.SelectedText : tb.Text,
+            TextBlock t => t.Text,
+            System.Windows.Documents.Run run => run.Text,
+            _ => null
+        };
     }
 }
