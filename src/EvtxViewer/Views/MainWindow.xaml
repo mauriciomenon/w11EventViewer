@@ -142,52 +142,48 @@
             <!-- Coluna 2: Filtros + Grid -->
             <DockPanel Grid.Column="2">
                 <Border DockPanel.Dock="Top" Background="#F7F7F7" Padding="6">
-                    <StackPanel>
+                    <StackPanel Grid.IsSharedSizeScope="True">
                         <TextBlock Text="Filtros" FontWeight="Bold" Margin="0,0,0,4"/>
+                        <!-- Grid unico: 5 colunas compartilhadas por todas as linhas.
+                             Label-left | Field-left | gap | Label-right | Field-right.
+                             Todas as TextBoxes da esquerda comecam no mesmo X; todas da direita idem. -->
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="labelL"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="labelR"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
-                                <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
-                                <RowDefinition/><RowDefinition/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <!-- Linha 0: Buscar | Não contém (metade cada) -->
-                            <Grid Grid.Row="0" Grid.ColumnSpan="2">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="6"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Buscar:" Margin="0,3" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
-                                <TextBlock Grid.Column="3" Text="Não contém:" Margin="0,3" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="4" Margin="2" VerticalAlignment="Center" Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
-                            </Grid>
-                            <!-- Linha 1: ID(s) | Source (metade cada) -->
-                            <Grid Grid.Row="1" Grid.ColumnSpan="2">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="6"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="ID(s):" Margin="0,3" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="Ex: 7103 ou 7103,4624"/>
-                                <TextBlock Grid.Column="3" Text="Source:" Margin="0,3" VerticalAlignment="Center"/>
-                                <TextBox Grid.Column="4" Margin="2" VerticalAlignment="Center" Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
-                            </Grid>
+                            <!-- Linha 0 -->
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Buscar:" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Grid.Row="0" Grid.Column="3" Text="Não contém:" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
+                            <!-- Linha 1 -->
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="ID(s):" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Ex: 7103 ou 7103,4624"/>
+                            <TextBlock Grid.Row="1" Grid.Column="3" Text="Source:" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                            <!-- Linha 2: Min ocorr. | Severidade -->
                             <TextBlock Grid.Row="2" Grid.Column="0" Text="Min ocorr.:" Margin="0,3" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Margin="2" VerticalAlignment="Center" Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
+                            <TextBox Grid.Row="2" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,2"/>
-                            <ItemsControl Grid.Row="3" Grid.Column="1" ItemsSource="{Binding SeverityToggles}">
+                            <TextBlock Grid.Row="2" Grid.Column="3" Text="Severidade:" Margin="0,3" VerticalAlignment="Center"/>
+                            <ItemsControl Grid.Row="2" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
+                                          ItemsSource="{Binding SeverityToggles}">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SeverityToggle}">

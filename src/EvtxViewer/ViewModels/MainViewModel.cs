@@ -166,6 +166,9 @@ public sealed class MainViewModel : ViewModelBase
         // Pre-carrega os channels de aplicativos/servicos em background (nao trava o startup,
         // elimina o caminho faulted do expandir do no).
         LoadAppServiceLogs();
+        // Pre-carrega o log System da maquina local para mostrar algo na tela assim que
+        // o usuario abre o app (nao precisa clicar). Carga incremental ja mostra dados.
+        LoadLocalMachine();
     }
 
     // ---- Log de erros ----
