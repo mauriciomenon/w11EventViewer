@@ -79,11 +79,17 @@ public sealed class MainViewModel : ViewModelBase
     public bool AutoApplyFilter { get => _autoApplyFilter; set => Set(ref _autoApplyFilter, value); }
 
     public ICommand OpenCommand { get; }
+    public ICommand LoadChannelCommand { get; }
     public ICommand ApplyFilterCommand { get; }
     public ICommand ClearFilterCommand { get; }
     public ICommand ExportCsvCommand { get; }
     public ICommand ExportJsonCommand { get; }
     public ICommand CancelLoadCommand { get; }
+
+    /// <summary>Channels disponiveis no Windows (carregados sob demanda).</summary>
+    public ObservableCollection<string> AvailableChannels { get; } = [];
+    private string? _selectedChannel = "System";
+    public string? SelectedChannel { get => _selectedChannel; set => Set(ref _selectedChannel, value); }
 
     public MainViewModel()
     {
@@ -106,11 +112,72 @@ public sealed class MainViewModel : ViewModelBase
         ];
 
         OpenCommand = new RelayCommand(_ => OpenFile());
+        LoadChannelCommand = new RelayCommand(_ => LoadChannel(), _ => !IsLoading && !string.IsNullOrEmpty(_selectedChannel));
         ApplyFilterCommand = new RelayCommand(_ => RefreshFilter());
         ClearFilterCommand = new RelayCommand(_ => ClearFilter());
         ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => Events.Count > 0);
         ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => Events.Count > 0);
         CancelLoadCommand = new RelayCommand(_ => _cts?.Cancel(), _ => IsLoading);
+    }
+
+    /// <summary>Carrega a lista de channels (lazy, em background).</summary>
+    public void RefreshAvailableChannels()
+    {
+        Task.Run(() => _reader.EnumerateChannels())
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted) return;
+                AvailableChannels.Clear();
+                foreach (var c in t.Result.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    AvailableChannels.Add(c);
+                // Garante que os comuns estao visiveis no topo.
+                var comuns = new[] { "System", "Application", "Security", "Setup" };
+                foreach (var c in comuns.Where(c => AvailableChannels.Contains(c)))
+                    AvailableChannels.Insert(0, c);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void LoadChannel()
+    {
+        if (string.IsNullOrEmpty(_selectedChannel)) return;
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        var channel = _selectedChannel;
+
+        Events.Clear();
+        IsLoading = true;
+        Progress = 0;
+        StatusText = $"Lendo channel ao vivo: {channel}...";
+
+        Task.Run(() =>
+        {
+            int count = 0;
+            foreach (var rec in _reader.ReadChannel(channel, token))
+            {
+                Events.Add(rec);
+                if (++count % 500 == 0)
+                {
+                    Progress = count;
+                    StatusText = $"Lendo {channel}... {count:N0} eventos";
+                }
+            }
+            return count;
+        }, token).ContinueWith(t =>
+        {
+            IsLoading = false;
+            if (t.IsFaulted)
+            {
+                StatusText = "Erro: " + (t.Exception?.InnerException?.Message ?? t.Exception?.Message ?? "desconhecido");
+                return;
+            }
+            if (t.IsCanceled)
+            {
+                StatusText = $"Leitura cancelada. {Events.Count:N0} eventos parciais de {channel}.";
+                return;
+            }
+            RefreshFilter();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private EventFilter BuildFilter()

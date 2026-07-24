@@ -40,5 +40,8 @@ public partial class MainWindow : Window
                 };
             }
         }
+
+        // Carrega lista de channels disponiveis ao abrir (lazy, em background).
+        Loaded += (_, _) => vm.RefreshAvailableChannels();
     }
 }

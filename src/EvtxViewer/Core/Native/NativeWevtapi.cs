@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 using EvtxViewer.Models;
 
 namespace EvtxViewer.Core.Native;
@@ -39,6 +40,27 @@ internal static class NativeWevtapi
     public const uint ErrorInvalidParameter = 87;
     public const uint ErrorEvtFilterPredicateTooDeep = 15032;
     public const uint ErrorEvtQueryResultPosition = 15027;
+
+    [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr EvtOpenChannelEnum(IntPtr session, uint flags);
+
+    /// <summary>
+    /// Itera nomes de channel a partir do handle de EvtOpenChannelEnum.
+    /// Assinatura real: BOOL EvtNextChannelPath(EVT_HANDLE, LPWSTR*).
+    /// A API aloca a string; caller libera com Marshal.FreeHGlobal.
+    /// Retorna TRUE enquanto ha channel; FALSE com GetLastError==NoMoreItems no fim.
+    /// </summary>
+    /// <summary>
+    /// Assinatura real (winevt.h): BOOL EvtNextChannelPath(EVT_HANDLE, DWORD bufSize, LPWSTR buf, PDWORD used).
+    /// Igual ao padrao de EvtRender: primeira chamada com buf=IntPtr.Zero descobre o tamanho.
+    /// </summary>
+    [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EvtNextChannelPath(
+        IntPtr enumHandle,
+        uint channelPathBufferSize,
+        IntPtr channelPathBuffer,
+        out uint channelPathBufferUsed);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr EvtQuery(

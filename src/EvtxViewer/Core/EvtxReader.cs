@@ -16,23 +16,30 @@ public sealed class EvtxReader
     private const uint BatchSize = 256;
 
     /// <summary>
-    /// Enumera eventos de um arquivo .evtx. Caller deve consumir com foreach
-    /// dentro de Task.Run. CancellationToken honrado entre batches.
+    /// Le eventos de um arquivo .evtx. Streaming/paginado. Lancavel em Task.Run.
     /// </summary>
     public IEnumerable<EventRecord> Read(string evtxPath, CancellationToken ct)
+        => ReadSource(evtxPath, isFile: true, ct);
+
+    /// <summary>
+    /// Le eventos de um channel ao vivo (System, Application, Security, etc).
+    /// Le o que esta registrado no momento, na direcao cronologica.
+    /// </summary>
+    public IEnumerable<EventRecord> ReadChannel(string channelName, CancellationToken ct)
+        => ReadSource(channelName, isFile: false, ct);
+
+    private IEnumerable<EventRecord> ReadSource(string pathOrChannel, bool isFile, CancellationToken ct)
     {
-        if (!File.Exists(evtxPath))
-            throw new FileNotFoundException("Arquivo .evtx nao encontrado.", evtxPath);
+        if (isFile && !File.Exists(pathOrChannel))
+            throw new FileNotFoundException("Arquivo .evtx nao encontrado.", pathOrChannel);
 
-        var query = NativeWevtapi.EvtQuery(
-            IntPtr.Zero,
-            evtxPath,
-            "*",
-            NativeWevtapi.EvtQueryFilePath | NativeWevtapi.EvtQueryForwardDirection);
+        var flags = (isFile ? NativeWevtapi.EvtQueryFilePath : NativeWevtapi.EvtQueryChannelPath)
+                  | NativeWevtapi.EvtQueryForwardDirection;
 
+        var query = NativeWevtapi.EvtQuery(IntPtr.Zero, pathOrChannel, "*", flags);
         if (query == IntPtr.Zero || query == new IntPtr(-1))
             throw new EvtxReadException(
-                $"Falha ao abrir .evtx (EvtQuery). {NativeWevtapi.LastError().Message} Arquivo: {evtxPath}");
+                $"Falha ao abrir {(isFile ? "arquivo" : "channel")}. {NativeWevtapi.LastError().Message}: {pathOrChannel}");
 
         try
         {
@@ -63,6 +70,61 @@ public sealed class EvtxReader
         finally
         {
             NativeWevtapi.EvtClose(query);
+        }
+    }
+
+    /// <summary>Lista todos os channels de log disponiveis no Windows local.</summary>
+    public IReadOnlyList<string> EnumerateChannels()
+    {
+        var result = new List<string>(256);
+        var enumHandle = NativeWevtapi.EvtOpenChannelEnum(IntPtr.Zero, 0);
+        if (enumHandle == IntPtr.Zero)
+            throw NativeWevtapi.LastError();
+
+        try
+        {
+            // Buffer unico grande: nomes de channel raramente passam de 1KB.
+            // Uma chamada por item (nao usar probe, que avanca o enumerador duas vezes).
+            const int BufChars = 1024;
+            const int BufBytes = BufChars * 2;
+            var ptr = Marshal.AllocHGlobal(BufBytes);
+            try
+            {
+                while (true)
+                {
+                    bool ok = NativeWevtapi.EvtNextChannelPath(enumHandle, BufChars, ptr, out uint used);
+                    int err = Marshal.GetLastWin32Error();
+
+                    if (!ok)
+                    {
+                        if (err == NativeWevtapi.ErrorNoMoreItems)
+                            break;
+                        if (err == NativeWevtapi.ErrorInsufficientBuffer)
+                            continue;
+                        throw new EvtxReadException($"EvtNextChannelPath falhou: {new Win32Exception(err).Message}");
+                    }
+
+                    // used esta em CHARS (Wide), nao bytes. used ja inclui o null terminator.
+                    int charCount = (int)used;
+                    if (charCount > 0)
+                    {
+                        var chars = new char[charCount];
+                        Marshal.Copy(ptr, chars, 0, charCount);
+                        int len = Array.IndexOf(chars, '\0');
+                        if (len < 0) len = charCount;
+                        result.Add(new string(chars, 0, len));
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+            return result;
+        }
+        finally
+        {
+            NativeWevtapi.EvtClose(enumHandle);
         }
     }
 

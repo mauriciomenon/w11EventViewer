@@ -11,6 +11,12 @@
         <ToolBarTray DockPanel.Dock="Top">
             <ToolBar Band="0" BandIndex="0">
                 <Button Content="Abrir .evtx" Command="{Binding OpenCommand}"/>
+                <Separator/>
+                <TextBlock Text="Channel:" VerticalAlignment="Center" Margin="6,0,2,0"/>
+                <ComboBox x:Name="ChannelCombo" ItemsSource="{Binding AvailableChannels}"
+                          SelectedItem="{Binding SelectedChannel}"
+                          Width="200" IsEditable="True"/>
+                <Button Content="Ler ao vivo" Command="{Binding LoadChannelCommand}"/>
                 <Button Content="Cancelar" Command="{Binding CancelLoadCommand}"
                         IsEnabled="{Binding IsLoading}"/>
                 <Separator/>
