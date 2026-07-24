@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
+using EvtxViewer.Storage;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
 using Microsoft.Win32;
@@ -35,19 +36,22 @@ public sealed class MainViewModel : ViewModelBase
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
 
-    /// <summary>Buffer completo de eventos lidos (fonte). Events (observavel) so recebe incrementos.</summary>
-    private List<EventRecord> _buffer = [];
-    /// <summary>Quantos itens do buffer ja foram promovidos para Events.</summary>
-    private int _bufferShown;
+    /// <summary>Cache SQLite persistente. Substitui o buffer em RAM.</summary>
+    private readonly EventCache _cache = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "smin_event_viewer", "events.sqlite"));
+
+    /// <summary>Chave da carga atual (ex: "file:C:\\x.evtx" ou "channel:System").</summary>
+    private string _currentLoadKey = "";
+    /// <summary>Quantos itens do cache ja foram promovidos para Events.</summary>
+    private int _cacheShown;
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
-    /// <summary>Limite de segurança para nao alocar memoria infinita na fonte.</summary>
-    private const int BufferHardLimit = 2_000_000;
 
-    /// <summary>Total de eventos carregados na fonte (mesmo os nao visiveis na grid).</summary>
-    public int BufferedCount => _buffer.Count;
-    /// <summary>True quando ainda ha eventos no buffer nao promovidos para a grid.</summary>
-    public bool HasMoreToLoad => _bufferShown < _buffer.Count;
+    /// <summary>Total de eventos carregados no cache para a carga atual.</summary>
+    public int BufferedCount => string.IsNullOrEmpty(_currentLoadKey) ? 0 : _cache.Count(_currentLoadKey);
+    /// <summary>True quando ainda ha eventos no cache nao promovidos para a grid.</summary>
+    public bool HasMoreToLoad => _cacheShown < BufferedCount;
 
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
@@ -169,6 +173,45 @@ public sealed class MainViewModel : ViewModelBase
         // Pre-carrega o log System da maquina local para mostrar algo na tela assim que
         // o usuario abre o app (nao precisa clicar). Carga incremental ja mostra dados.
         LoadLocalMachine();
+        // Warm-up em background: pre-aquece outros logs comuns (Application, Security, Setup)
+        // no cache SQLite. Assim, ao clicar neles depois, a primeira pagina aparece imediata.
+        WarmUpLocalLogs();
+    }
+
+    /// <summary>
+    /// Pre-aquece logs comuns da maquina local em background (nao interfere na UI).
+    /// Cada log e gravado no cache com sua propria chave; ao selecionar o log depois,
+    /// StartLoad detecta cache-hit e mostra dados instantaneamente.
+    /// </summary>
+    private void WarmUpLocalLogs()
+    {
+        foreach (var channel in new[] { "Application", "Security", "Setup" })
+        {
+            var key = $"{LoadKind.Channel}:{channel}";
+            var ch = channel;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var batch = new List<EventRecord>(2000);
+                    foreach (var rec in _reader.ReadChannel(ch, CancellationToken.None))
+                    {
+                        batch.Add(rec);
+                        if (batch.Count >= 2000)
+                        {
+                            var snap = batch; batch = new(2000);
+                            _cache.InsertBatch(key, snap);
+                        }
+                    }
+                    if (batch.Count > 0) _cache.InsertBatch(key, batch);
+                    Log($"Warm-up pronto: {ch} ({_cache.Count(key)} eventos no cache)");
+                }
+                catch (Exception ex)
+                {
+                    Log($"Warm-up {ch} falhou: {ex.Message}");
+                }
+            });
+        }
     }
 
     // ---- Log de erros ----
@@ -185,10 +228,13 @@ public sealed class MainViewModel : ViewModelBase
     // ---- Arvore de logs (estilo eventvwr) ----
     private void BuildLogTree()
     {
+        // Helper: cria um grupo de log e marca como expandido por padrao (mostra filhos).
+        static LogNode Group(string name, bool isDynamic = false) =>
+            new(name, isGroup: true, isDynamic: isDynamic) { IsExpanded = true };
         LogTree.Clear();
 
         // 1. Logs do Windows (channels classicos)
-        var winLogs = new LogNode("Logs do Windows", isGroup: true);
+        var winLogs = Group("Logs do Windows");
         winLogs.Children.Add(new LogNode("Aplicativo", channelName: "Application"));
         winLogs.Children.Add(new LogNode("Seguranca", channelName: "Security"));
         winLogs.Children.Add(new LogNode("Instalacao", channelName: "Setup"));
@@ -197,7 +243,7 @@ public sealed class MainViewModel : ViewModelBase
         LogTree.Add(winLogs);
 
         // 2. Filtros personalizados de seguranca (Security) com nomes descritivos
-        var security = new LogNode("Filtros de Seguranca", isGroup: true);
+        var security = Group("Filtros de Seguranca");
         security.Children.Add(new LogNode("Logons e autenticacoes",
             channelName: "Security", filterIds: "4624,4625,4634,4647,4648,4672,4778,4779",
             description: "Sucesso/falha de logon, logoff, logon remoto (RDP), logon com privilegios especiais."));
@@ -219,7 +265,7 @@ public sealed class MainViewModel : ViewModelBase
         LogTree.Add(security);
 
         // 3. Filtros personalizados de Sistema
-        var sysFilters = new LogNode("Filtros de Sistema", isGroup: true);
+        var sysFilters = Group("Filtros de Sistema");
         sysFilters.Children.Add(new LogNode("Falhas de servicos e drivers",
             channelName: "System", filterIds: "7000,7001,7002,7009,7022,7023,7024,7026,7031,7034,7036,7041",
             description: "Servicos que falharam ao iniciar, pararam inesperadamente ou travaram."));
@@ -231,8 +277,8 @@ public sealed class MainViewModel : ViewModelBase
             description: "Eventos de inicio/fim de evento (log), estimativa de uptime."));
         LogTree.Add(sysFilters);
 
-        // 4. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir)
-        var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true);
+        // 4. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir; inicia recolhido)
+        var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true) { IsExpanded = false };
         LogTree.Add(apps);
     }
 
@@ -272,7 +318,7 @@ public sealed class MainViewModel : ViewModelBase
     }
 
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
-    private void StartLoad(Func<IEnumerable<EventRecord>> producer, string label, LoadRequest? request = null)
+    private void StartLoad(Func<IEnumerable<EventRecord>> producer, string label, LoadRequest? request = null, bool forceReload = false)
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
@@ -280,9 +326,30 @@ public sealed class MainViewModel : ViewModelBase
         _lastLoad = request;
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
 
+        // Chave de carga: usa request.Kind+Source se houver, senao label.
+        var loadKey = request != null ? $"{request.Kind}:{request.Source}" : $"adhoc:{label}";
+
+        // Cache-hit: se ja temos eventos gravados para esta chave e nao e recarga
+        // explicita (Atualizar), mostra a primeira pagina instantaneamente sem releitura.
+        int cached = _cache.Count(loadKey);
+        if (cached > 0 && !forceReload)
+        {
+            _currentLoadKey = loadKey;
+            _cacheShown = 0;
+            Events.Clear();
+            PromotePage();
+            StatusText = $"{Events.Count:N0} eventos (cache).";
+            Log($"Cache-hit {loadKey}: {cached} eventos. Sem releitura.");
+            OnPropertyChanged(nameof(BufferedCount));
+            OnPropertyChanged(nameof(HasMoreToLoad));
+            IsLoading = false;
+            return;
+        }
+
+        _currentLoadKey = loadKey;
+        _cache.ClearLoad(loadKey);
+        _cacheShown = 0;
         Events.Clear();
-        _buffer.Clear();
-        _bufferShown = 0;
         IsLoading = true;
         Progress = 0;
         StatusText = $"Carregando: {label}...";
@@ -291,26 +358,27 @@ public sealed class MainViewModel : ViewModelBase
         Task.Run(() =>
         {
             int count = 0;
+            var batch = new List<EventRecord>(2000);
             foreach (var rec in producer())
             {
                 token.ThrowIfCancellationRequested();
-                _buffer.Add(rec);
+                batch.Add(rec);
                 count++;
-                if (count % 2000 == 0)
+                if (batch.Count >= 2000)
                 {
+                    var snap = batch; batch = new(2000);
+                    _cache.InsertBatch(loadKey, snap);
                     var c = count;
-                    // Promove pagina incrementalmente e atualiza status - usuario ve dados
-                    // enquanto a leitura continua, sem esperar o fim.
                     dispatcher?.BeginInvoke(() =>
                     {
-                        if (Events.Count < _buffer.Count)
-                            PromotePage();
+                        if (HasMoreToLoad) PromotePage();
                         Progress = c;
                         StatusText = $"Carregando... {c:N0} lidos, {Events.Count:N0} exibindo";
                     });
                 }
-                if (_buffer.Count >= BufferHardLimit) break; // protecao de memoria
             }
+            if (batch.Count > 0)
+                _cache.InsertBatch(loadKey, batch);
             return count;
         }, token).ContinueWith(t =>
         {
@@ -323,7 +391,7 @@ public sealed class MainViewModel : ViewModelBase
                 Log("ERRO carga: " + (ex?.ToString() ?? "?"));
                 return;
             }
-            Log($"Carga OK: {BufferedCount} eventos no buffer.");
+            Log($"Carga OK: {BufferedCount} eventos no cache.");
 
             // Aplica filtro personalizado de IDs (se a carga veio de um no de filtro).
             if (!string.IsNullOrEmpty(_pendingFilterIds))
@@ -338,16 +406,14 @@ public sealed class MainViewModel : ViewModelBase
         }, _uiScheduler);
     }
 
-    /// <summary>Promove a proxima pagina do buffer para Events (lazy loading).</summary>
+    /// <summary>Promove a proxima pagina do cache SQLite para Events (lazy loading).</summary>
     public void PromotePage()
     {
-        // Snapshot do count para evitar races com a thread de leitura que adiciona ao buffer.
-        int total = _buffer.Count;
-        if (_bufferShown >= total) return;
-        int end = Math.Min(_bufferShown + PageSize, total);
-        for (int i = _bufferShown; i < end; i++)
-            Events.Add(_buffer[i]);
-        _bufferShown = end;
+        if (string.IsNullOrEmpty(_currentLoadKey)) return;
+        var page = _cache.Page(_currentLoadKey, _cacheShown, PageSize);
+        if (page.Count == 0) return;
+        foreach (var r in page) Events.Add(r);
+        _cacheShown += page.Count;
         RefreshFilter();
         OnPropertyChanged(nameof(HasMoreToLoad));
         OnPropertyChanged(nameof(BufferedCount));
@@ -415,7 +481,7 @@ public sealed class MainViewModel : ViewModelBase
             () => req.Kind == LoadKind.File
                 ? _reader.Read(req.Source, _cts!.Token)
                 : _reader.ReadChannel(req.Source, _cts!.Token),
-            req.Source, req);
+            req.Source, req, forceReload: true);
     }
 
     private EventFilter BuildFilter()

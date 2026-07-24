@@ -219,6 +219,7 @@
                           EnableRowVirtualization="True" EnableColumnVirtualization="True"
                           VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                           CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                          AlternatingRowBackground="#F4F4F4"
                           GridLinesVisibility="Horizontal" BorderBrush="#DDD" BorderThickness="0,1"
                           ColumnHeaderHeight="26" RowHeight="22"
                           ScrollViewer.ScrollChanged="OnEventsScrollChanged">
