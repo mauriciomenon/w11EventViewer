@@ -45,6 +45,8 @@ public sealed class MainViewModel : ViewModelBase
     private string _currentLoadKey = "";
     /// <summary>Quantos itens do cache ja foram promovidos para Events.</summary>
     private int _cacheShown;
+    /// <summary>Ultimo id lido do cache (keyset pagination - custo O(1) por pagina).</summary>
+    private long _lastCacheId;
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
 
@@ -336,6 +338,7 @@ public sealed class MainViewModel : ViewModelBase
         {
             _currentLoadKey = loadKey;
             _cacheShown = 0;
+            _lastCacheId = 0;
             Events.Clear();
             PromotePage();
             StatusText = $"{Events.Count:N0} eventos (cache).";
@@ -349,6 +352,7 @@ public sealed class MainViewModel : ViewModelBase
         _currentLoadKey = loadKey;
         _cache.ClearLoad(loadKey);
         _cacheShown = 0;
+        _lastCacheId = 0;
         Events.Clear();
         IsLoading = true;
         Progress = 0;
@@ -406,14 +410,16 @@ public sealed class MainViewModel : ViewModelBase
         }, _uiScheduler);
     }
 
-    /// <summary>Promove a proxima pagina do cache SQLite para Events (lazy loading).</summary>
+    /// <summary>Promove a proxima pagina do cache SQLite para Events (lazy loading keyset).</summary>
     public void PromotePage()
     {
         if (string.IsNullOrEmpty(_currentLoadKey)) return;
-        var page = _cache.Page(_currentLoadKey, _cacheShown, PageSize);
+        // Keyset pagination (WHERE id > lastId): custo O(1) mesmo em paginas profundas.
+        var (page, nextId) = _cache.PageAfter(_currentLoadKey, _lastCacheId, PageSize);
         if (page.Count == 0) return;
         foreach (var r in page) Events.Add(r);
         _cacheShown += page.Count;
+        _lastCacheId = nextId;
         RefreshFilter();
         OnPropertyChanged(nameof(HasMoreToLoad));
         OnPropertyChanged(nameof(BufferedCount));
@@ -511,12 +517,13 @@ public sealed class MainViewModel : ViewModelBase
 
     /// <summary>Snapshot de IDs validos para MinOccurrences (computado no RefreshFilter).</summary>
     private IReadOnlySet<int>? _idsAboveMin;
+    /// <summary>Cache do EventFilter construido uma vez por refresh (nao recompoe por item).</summary>
+    private EventFilter _filterCache = new();
 
     private bool FilterPredicate(object item)
     {
         if (item is not EventRecord e) return false;
-        var f = BuildFilter();
-        if (!f.Matches(e)) return false;
+        if (!_filterCache.Matches(e)) return false;
         // MinOccurrences: mantem so eventos cujo ID tem >= N ocorrencias no total carregado.
         if (_minOccurrences > 0 && _idsAboveMin is { } valid && !valid.Contains(e.EventId))
             return false;
@@ -525,6 +532,8 @@ public sealed class MainViewModel : ViewModelBase
 
     public void RefreshFilter()
     {
+        // Recompoe o filtro UMA vez (antes do Refresh que reavalia todos itens via FilterPredicate).
+        _filterCache = BuildFilter();
         // Pre-computa set de IDs que atingem o minimo de ocorrencias (sobre todos os Events).
         if (_minOccurrences > 0)
         {

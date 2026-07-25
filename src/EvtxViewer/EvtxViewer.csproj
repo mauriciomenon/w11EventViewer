@@ -9,10 +9,10 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>EvtxViewer</RootNamespace>
     <AssemblyName>smin_event_viewer</AssemblyName>
-    <Version>0.5.0</Version>
-    <AssemblyVersion>0.5.0.0</AssemblyVersion>
-    <FileVersion>0.5.0.0</FileVersion>
-    <InformationalVersion>0.5.0</InformationalVersion>
+    <Version>0.5.1</Version>
+    <AssemblyVersion>0.5.1.0</AssemblyVersion>
+    <FileVersion>0.5.1.0</FileVersion>
+    <InformationalVersion>0.5.1</InformationalVersion>
     <Company>Mauricio Menon</Company>
     <Authors>Mauricio Menon</Authors>
     <Product>smin_event_viewer</Product>
