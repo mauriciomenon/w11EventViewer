@@ -48,9 +48,13 @@
                 <Separator/>
                 <Button Content="💾 CSV" Command="{Binding ExportCsvCommand}" Padding="8,4"/>
                 <Button Content="💾 JSON" Command="{Binding ExportJsonCommand}" Padding="8,4"/>
+                <Button Content="💾 XML" Command="{Binding ExportXmlCommand}" Padding="8,4" ToolTip="XML unico com eventos filtrados"/>
+                <Button Content="📊 IDs" Command="{Binding ExportIdsCommand}" Padding="8,4" ToolTip="CSV de EventId,quantidade (pra grafico no Excel)"/>
                 <Separator/>
                 <Button Content="🔄 Atualizar" Command="{Binding RefreshCommand}" Padding="8,4" ToolTip="Recarrega o log/filtro atual"/>
                 <Button Content="⛔ Cancelar" Command="{Binding CancelLoadCommand}" Padding="8,4"/>
+                <Button Content="🛡️ Admin" Click="OnRestartAsAdmin" Padding="8,4"
+                        ToolTip="Reiniciar como administrador (necessario para ler canal Security)"/>
             </ToolBar>
             <ToolBar Band="0" BandIndex="1">
                 <ProgressBar x:Name="LoadBar" Width="200" Height="18" Minimum="0" Maximum="100"
@@ -162,6 +166,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <!-- Linha 0 -->
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="Buscar:" Margin="0,3" VerticalAlignment="Center"/>
@@ -179,13 +184,18 @@
                             <TextBlock Grid.Row="1" Grid.Column="3" Text="Source:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="1" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
                                      Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
-                            <!-- Linha 2: Min ocorr. | Severidade -->
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Min ocorr.:" Margin="0,3" VerticalAlignment="Center"/>
+                            <!-- Linha 2: IDs excluir | Min ocorr. -->
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="IDs excluir:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="2" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
+                                     Text="{Binding ExcludeIdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="IDs a EXCLUIR (ex: 4624 ou 4624,7103)"/>
+                            <TextBlock Grid.Row="2" Grid.Column="3" Text="Min ocorr.:" Margin="0,3" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
                                      Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
-                            <TextBlock Grid.Row="2" Grid.Column="3" Text="Severidade:" Margin="0,3" VerticalAlignment="Center"/>
-                            <ItemsControl Grid.Row="2" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
+                            <!-- Linha 3: Severidade -->
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,3" VerticalAlignment="Center"/>
+                            <ItemsControl Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="4" Margin="0,3" VerticalAlignment="Center"
                                           ItemsSource="{Binding SeverityToggles}">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
@@ -288,7 +298,7 @@
 
                 <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch"/>
 
-                <Border Grid.Row="2" Background="#FFF8F0" BorderBrush="#E0C080" BorderThickness="0,1">
+                <Border Grid.Row="2" Background="#F5F5F5" BorderBrush="#DDD" BorderThickness="0,1">
                     <DockPanel>
                         <DockPanel DockPanel.Dock="Top">
                             <TextBlock Text="📋 Log de Erros" FontWeight="Bold" Padding="6,3" VerticalAlignment="Center"/>

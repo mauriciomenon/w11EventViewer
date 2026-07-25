@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -42,10 +43,33 @@ public sealed class MainViewModel : ViewModelBase
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
 
-    /// <summary>Cache SQLite persistente. Substitui o buffer em RAM.</summary>
+    /// <summary>Cache SQLite persistente. Substitui o buffer em RAM.
+    /// Nome do arquivo inclui o MachineGuid da maquina para evitar misturar dados
+    /// ao copiar o exe/config para outra maquina (cache sempre comeca vazio la).</summary>
     private readonly EventCache _cache = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "smin_event_viewer", "events.sqlite"));
+        "smin_event_viewer", "events-" + ReadMachineGuid() + ".sqlite"));
+
+    /// <summary>Le o MachineGuid do Windows (HKLM\Cryptography). Sem admin.</summary>
+    private static string ReadMachineGuid()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
+            if (key?.GetValue("MachineGuid") is string g && !string.IsNullOrWhiteSpace(g))
+                return SanitizeFileName(g);
+        }
+        catch { /* fallback abaixo */ }
+        return "unknown";
+    }
+
+    private static string SanitizeFileName(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (var c in s)
+            sb.Append(System.IO.Path.GetInvalidFileNameChars().Contains(c) ? '_' : c);
+        return sb.ToString();
+    }
 
     /// <summary>Chave da carga atual (ex: "file:C:\\x.evtx" ou "channel:System").</summary>
     private string _currentLoadKey = "";
@@ -65,6 +89,7 @@ public sealed class MainViewModel : ViewModelBase
     private string _searchText = string.Empty;
     private string _excludeText = string.Empty;
     private string _idFilterText = string.Empty;
+    private string _excludeIdFilterText = string.Empty;
     private string _providerFilterText = string.Empty;
     private int _minOccurrences;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
@@ -96,6 +121,7 @@ public sealed class MainViewModel : ViewModelBase
         set { if (!Set(ref _excludeText, value)) return; if (_autoApplyFilter) _searchDebounce.IsEnabled = true; }
     }
     public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
+    public string ExcludeIdFilterText { get => _excludeIdFilterText; set { if (Set(ref _excludeIdFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
     public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
     public int MinOccurrences { get => _minOccurrences; set { if (Set(ref _minOccurrences, value) && _autoApplyFilter) RefreshFilter(); } }
 
@@ -131,6 +157,8 @@ public sealed class MainViewModel : ViewModelBase
     public ICommand FilterByIdCommand { get; }
     public ICommand ExportCsvCommand { get; }
     public ICommand ExportJsonCommand { get; }
+    public ICommand ExportXmlCommand { get; }
+    public ICommand ExportIdsCommand { get; }
     public ICommand CancelLoadCommand { get; }
     public ICommand ShowAboutCommand { get; }
     public ICommand ClearLogCommand { get; }
@@ -170,6 +198,8 @@ public sealed class MainViewModel : ViewModelBase
         FilterByIdCommand = new RelayCommand(p => FilterById(p));
         ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => Events.Count > 0);
         ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => Events.Count > 0);
+        ExportXmlCommand = new RelayCommand(_ => Export(".xml"), _ => Events.Count > 0);
+        ExportIdsCommand = new RelayCommand(_ => ExportIds(), _ => Events.Count > 0);
         CancelLoadCommand = new RelayCommand(_ => _cts?.Cancel(), _ => IsLoading);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
@@ -184,6 +214,27 @@ public sealed class MainViewModel : ViewModelBase
         // Warm-up em background: pre-aquece outros logs comuns (Application, Security, Setup)
         // no cache SQLite. Assim, ao clicar neles depois, a primeira pagina aparece imediata.
         WarmUpLocalLogs();
+        // Restaura o ultimo log selecionado (ex: apos reiniciar como admin volta pro mesmo).
+        RestoreLastLog();
+    }
+
+    /// <summary>Restaura o ultimo log carregado salvo no SQLite (meta:last_load).</summary>
+    private void RestoreLastLog()
+    {
+        var saved = _cache.GetMeta("last_load");
+        if (string.IsNullOrEmpty(saved)) return;
+        var parts = saved.Split('|', 2);
+        if (parts.Length != 2) return;
+        if (!Enum.TryParse<LoadKind>(parts[0], out var kind)) return;
+        var source = parts[1];
+        // So restaura channels (arquivos podem ter sumido). O System ja foi carregado acima;
+        // para outro channel dispara via cache-hit (instantaneo se warm-up ja gravou).
+        if (kind == LoadKind.Channel && source != "System")
+        {
+            Log($"Restaurando ultimo log: {source}");
+            StartLoad(() => _reader.ReadChannel(source, _cts!.Token), source,
+                new LoadRequest { Kind = LoadKind.Channel, Source = source });
+        }
     }
 
     /// <summary>
@@ -451,6 +502,8 @@ public sealed class MainViewModel : ViewModelBase
 
         // Chave de carga: usa request.Kind+Source se houver, senao label.
         var loadKey = request != null ? $"{request.Kind}:{request.Source}" : $"adhoc:{label}";
+        // Persiste o ultimo log (para restaurar apos reiniciar como admin).
+        if (request != null) _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
 
         // Cache-hit: se ja temos eventos gravados para esta chave e nao e recarga
         // explicita (Atualizar), mostra a primeira pagina instantaneamente sem releitura.
@@ -651,6 +704,7 @@ public sealed class MainViewModel : ViewModelBase
             SearchText = _searchText ?? string.Empty,
             ExcludeText = _excludeText ?? string.Empty,
             EventIds = EventFilter.ParseIds(_idFilterText),
+            ExcludeEventIds = EventFilter.ParseIds(_excludeIdFilterText),
             Severities = sevs.Count == EventLevel.AllSeverities.Count ? null : sevs,
             Providers = providers
         };
@@ -764,10 +818,10 @@ public sealed class MainViewModel : ViewModelBase
     private void ClearFilter()
     {
         _searchText = string.Empty; _excludeText = string.Empty;
-        _idFilterText = string.Empty; _providerFilterText = string.Empty;
+        _idFilterText = string.Empty; _excludeIdFilterText = string.Empty; _providerFilterText = string.Empty;
         _minOccurrences = 0;
         OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
+        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
         OnPropertyChanged(nameof(MinOccurrences));
         foreach (var t in SeverityToggles) t.IsChecked = true;
         _criticalChecked = _errorChecked = _warningChecked = _infoChecked = _verboseChecked = true;
@@ -786,6 +840,7 @@ public sealed class MainViewModel : ViewModelBase
             SearchText = _searchText,
             ExcludeText = _excludeText,
             IdFilterText = _idFilterText,
+            ExcludeIdFilterText = _excludeIdFilterText,
             ProviderFilterText = _providerFilterText,
             MinOccurrences = _minOccurrences,
             SeverityToggles = SeverityToggles.Select(t => t.IsChecked).ToArray()
@@ -799,11 +854,12 @@ public sealed class MainViewModel : ViewModelBase
         if (_undoSnapshot is null) return;
         var s = _undoSnapshot;
         _searchText = s.SearchText; _excludeText = s.ExcludeText;
-        _idFilterText = s.IdFilterText; _providerFilterText = s.ProviderFilterText;
+        _idFilterText = s.IdFilterText; _excludeIdFilterText = s.ExcludeIdFilterText;
+        _providerFilterText = s.ProviderFilterText;
         _minOccurrences = s.MinOccurrences;
         OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
-        OnPropertyChanged(nameof(MinOccurrences));
+        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText));
+        OnPropertyChanged(nameof(ProviderFilterText)); OnPropertyChanged(nameof(MinOccurrences));
         for (int i = 0; i < SeverityToggles.Count && i < s.SeverityToggles.Length; i++)
             SeverityToggles[i].IsChecked = s.SeverityToggles[i];
         _undoSnapshot = null;
@@ -823,19 +879,42 @@ public sealed class MainViewModel : ViewModelBase
 
     private void Export(string ext)
     {
-        // Timestamp ISO ate minuto (sem ":" que e ilegal em nomes de arquivo no Windows).
         var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
         var dlg = new SaveFileDialog
         {
-            Filter = ext == ".csv" ? "CSV (*.csv)|*.csv" : "JSON (*.json)|*.json",
+            Filter = ext switch
+            {
+                ".csv" => "CSV (*.csv)|*.csv",
+                ".json" => "JSON (*.json)|*.json",
+                ".xml" => "XML (*.xml)|*.xml",
+                _ => "Todos (*.*)|*.*"
+            },
             FileName = $"eventos_filtrados_{stamp}{ext}"
         };
         if (dlg.ShowDialog() != true) return;
         var filtered = EventsView.OfType<EventRecord>().ToList();
         try
         {
-            if (ext == ".csv") ExportService.ToCsv(filtered, dlg.FileName);
-            else ExportService.ToJson(filtered, dlg.FileName);
+            switch (ext)
+            {
+                case ".csv": ExportService.ToCsv(filtered, dlg.FileName); break;
+                case ".json": ExportService.ToJson(filtered, dlg.FileName); break;
+                case ".xml":
+                    // Wrap dos XMLs individuais num unico <Events> root.
+                    var sb = new StringBuilder();
+                    sb.Append("<Events>");
+                    foreach (var e in filtered)
+                    {
+                        var body = e.Xml ?? "<Event/>";
+                        if (body.StartsWith("<Event", StringComparison.OrdinalIgnoreCase))
+                            sb.Append(body);
+                        else
+                            sb.Append("<Event>").Append(body).Append("</Event>");
+                    }
+                    sb.Append("</Events>");
+                    File.WriteAllText(dlg.FileName, sb.ToString(), System.Text.Encoding.UTF8);
+                    break;
+            }
             StatusText = $"Exportado {filtered.Count:N0} eventos.";
             Log($"Export {ext}: {filtered.Count} eventos -> {Path.GetFileName(dlg.FileName)}");
         }
@@ -843,6 +922,35 @@ public sealed class MainViewModel : ViewModelBase
         {
             StatusText = "Falha export: " + ex.Message;
             Log("ERRO export: " + ex);
+        }
+    }
+
+    /// <summary>Exporta a contagem de EventIDs visiveis como CSV (id,quantidade) - util pra grafico no Excel.</summary>
+    private void ExportIds()
+    {
+        var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
+        var dlg = new SaveFileDialog
+        {
+            Filter = "CSV (*.csv)|*.csv",
+            FileName = $"ids_contagem_{stamp}.csv"
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var counts = new Dictionary<int, int>();
+            foreach (var e in EventsView.OfType<EventRecord>())
+                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+            using var w = new StreamWriter(dlg.FileName, false, System.Text.Encoding.UTF8);
+            w.WriteLine("EventId,Quantidade");
+            foreach (var kv in counts.OrderByDescending(x => x.Value))
+                w.WriteLine($"{kv.Key},{kv.Value}");
+            StatusText = $"IDs exportados: {counts.Count} unicos.";
+            Log($"Export IDs: {counts.Count} IDs -> {Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Falha export IDs: " + ex.Message;
+            Log("ERRO export IDs: " + ex);
         }
     }
 
@@ -921,6 +1029,7 @@ internal sealed class FilterSnapshot
     public string SearchText { get; init; } = string.Empty;
     public string ExcludeText { get; init; } = string.Empty;
     public string IdFilterText { get; init; } = string.Empty;
+    public string ExcludeIdFilterText { get; init; } = string.Empty;
     public string ProviderFilterText { get; init; } = string.Empty;
     public int MinOccurrences { get; init; }
     public bool[] SeverityToggles { get; init; } = [];

@@ -17,6 +17,9 @@ public sealed record EventFilter
     /// <summary>IDs exatos. Null ou vazio = nao filtra.</summary>
     public IReadOnlySet<int>? EventIds { get; init; }
 
+    /// <summary>IDs a EXCLUIR (rejeita se o evento tem um destes IDs). Null = nao exclui.</summary>
+    public IReadOnlySet<int>? ExcludeEventIds { get; init; }
+
     /// <summary>Severidades permitidas. Null = nao filtra.</summary>
     public IReadOnlySet<EventSeverity>? Severities { get; init; }
 
@@ -33,6 +36,7 @@ public sealed record EventFilter
         string.IsNullOrWhiteSpace(SearchText)
         && string.IsNullOrWhiteSpace(ExcludeText)
         && (EventIds is null || EventIds.Count == 0)
+        && (ExcludeEventIds is null || ExcludeEventIds.Count == 0)
         && (Severities is null || Severities.Count == 0)
         && (Providers is null || Providers.Count == 0)
         && FromTime is null
@@ -41,6 +45,10 @@ public sealed record EventFilter
     public bool Matches(EventRecord e)
     {
         if (EventIds is { Count: > 0 } && !EventIds.Contains(e.EventId))
+            return false;
+
+        // Exclusao por ID: rejeita se o ID esta na lista de excluidos.
+        if (ExcludeEventIds is { Count: > 0 } && ExcludeEventIds.Contains(e.EventId))
             return false;
 
         if (Severities is { Count: > 0 } && !Severities.Contains(e.Severity))
@@ -90,6 +98,8 @@ public sealed record EventFilter
         var parts = new List<string>(6);
         if (EventIds is { Count: > 0 })
             parts.Add("ID=" + string.Join(",", EventIds.Order()));
+        if (ExcludeEventIds is { Count: > 0 })
+            parts.Add("ExclID=" + string.Join(",", ExcludeEventIds.Order()));
         if (Severities is { Count: > 0 })
             parts.Add("Level=" + string.Join(",", Severities.Select(s => s.ToString())));
         if (Providers is { Count: > 0 })

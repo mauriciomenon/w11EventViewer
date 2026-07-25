@@ -50,8 +50,35 @@ public sealed class EventCache : IDisposable
             CREATE INDEX IF NOT EXISTS idx_load_event ON events(load_key, event_id);
             CREATE INDEX IF NOT EXISTS idx_load_time ON events(load_key, time_created);
             CREATE INDEX IF NOT EXISTS idx_load_id ON events(load_key, id);
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            );
             """;
         cmd.ExecuteNonQuery();
+    }
+
+    public void SetMeta(string key, string value)
+    {
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO meta(key,value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v";
+            cmd.Parameters.AddWithValue("$k", key);
+            cmd.Parameters.AddWithValue("$v", value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public string? GetMeta(string key)
+    {
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM meta WHERE key=$k";
+            cmd.Parameters.AddWithValue("$k", key);
+            return cmd.ExecuteScalar() as string;
+        }
     }
 
     /// <summary>Remove eventos de uma carga anterior com a mesma chave.</summary>
