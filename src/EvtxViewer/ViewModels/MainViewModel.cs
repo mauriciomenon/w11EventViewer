@@ -1000,6 +1000,11 @@ public sealed class LogNode : ViewModelBase
     public string? FilterIds { get; }
     /// <summary>Descricao humana do que o filtro faz (mostrada na caixa de ajuda).</summary>
     public string? Description { get; }
+    /// <summary>Texto de tooltip (mouse-over) do no: descricao + IDs, se houver.</summary>
+    public string ToolTipText =>
+        string.IsNullOrEmpty(Description)
+            ? (IsGroup ? "Grupo de logs" : "Clique para carregar: " + Name)
+            : (FilterIds != null ? $"{Description}\nIDs: {FilterIds}" : Description);
     public ObservableCollection<LogNode> Children { get; } = [];
     private bool _isExpanded;
     public bool IsExpanded { get => _isExpanded; set => Set(ref _isExpanded, value); }
@@ -1021,6 +1026,7 @@ public sealed class EventIdCount(int id, int count) : ViewModelBase
     public int EventId { get; } = id;
     public int Count { get; } = count;
     public string Display => $"{EventId,-8} {Count,6}";
+    public string ToolTipText => $"EventID {EventId}: {Count} ocorrencias. Clique 2x para filtrar so por este ID.";
 }
 
 /// <summary>Snapshot imutavel dos filtros para "Desfazer".</summary>

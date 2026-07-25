@@ -106,6 +106,7 @@
                         <TreeView.ItemContainerStyle>
                             <Style TargetType="TreeViewItem">
                                 <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                <Setter Property="ToolTip" Value="{Binding ToolTipText}"/>
                                 <EventSetter Event="Expanded" Handler="OnLogNodeExpanded"/>
                             </Style>
                         </TreeView.ItemContainerStyle>
@@ -128,6 +129,7 @@
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
                                 <Setter Property="Padding" Value="6,1"/>
+                                <Setter Property="ToolTip" Value="{Binding ToolTipText}"/>
                                 <Style.Triggers>
                                     <Trigger Property="ItemsControl.AlternationIndex" Value="1">
                                         <Setter Property="Background" Value="#F2F2F2"/>
@@ -235,6 +237,7 @@
                           AlternatingRowBackground="#F4F4F4"
                           GridLinesVisibility="Horizontal" BorderBrush="#DDD" BorderThickness="0,1"
                           ColumnHeaderHeight="26" RowHeight="22"
+                          RowStyle="{StaticResource EventRowStyle}"
                           ScrollViewer.ScrollChanged="OnEventsScrollChanged">
                     <DataGrid.ContextMenu>
                         <ContextMenu>

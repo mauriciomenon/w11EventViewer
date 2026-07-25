@@ -23,5 +23,31 @@
             <Setter Property="Margin" Value="2"/>
             <Setter Property="Padding" Value="4,2"/>
         </Style>
+
+        <!-- Linha do DataGrid: tooltip mostra #ID (Level) Hora + mensagem completa -->
+        <Style x:Key="EventRowStyle" TargetType="DataGridRow">
+            <Setter Property="ToolTip">
+                <Setter.Value>
+                    <ToolTip MaxWidth="600" Background="#FFFFE9" BorderBrush="#C8A000">
+                        <ToolTip.Content>
+                            <StackPanel>
+                                <TextBlock FontWeight="Bold">
+                                    <Run Text="ID: "/>
+                                    <Run Text="{Binding EventId}"/>
+                                    <Run Text="  Level: "/>
+                                    <Run Text="{Binding LevelDisplayName}"/>
+                                </TextBlock>
+                                <TextBlock>
+                                    <Run Text="Hora: "/>
+                                    <Run Text="{Binding TimeCreated, StringFormat=yyyy-MM-dd HH:mm:ss}"/>
+                                </TextBlock>
+                                <TextBlock Text="Mensagem:" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding Message, TargetNullValue='(sem mensagem)'}" TextWrapping="Wrap" MaxWidth="560"/>
+                            </StackPanel>
+                        </ToolTip.Content>
+                    </ToolTip>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>
