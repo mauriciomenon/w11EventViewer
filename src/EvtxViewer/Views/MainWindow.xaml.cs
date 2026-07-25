@@ -78,6 +78,33 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Copia todo o conteudo do Log de Erros para a area de transferencia.</summary>
+    private void OnCopyAllLog(object sender, RoutedEventArgs e)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var msg in _vm.LogMessages) sb.AppendLine(msg);
+        try { Clipboard.SetText(sb.ToString()); } catch { }
+    }
+
+    /// <summary>Reinicia o app com privilegios de administrador (UAC) para ler canal Security.</summary>
+    private void OnRestartAsAdmin(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var exe = System.IO.Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
+            if (!System.IO.File.Exists(exe))
+                exe = Environment.ProcessPath!;
+            var psi = new System.Diagnostics.ProcessStartInfo(exe) { Verb = "runas", UseShellExecute = true };
+            System.Diagnostics.Process.Start(psi);
+            Close();
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, "Nao foi possivel elevar: " + ex.Message,
+                "Admin", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     /// <summary>Lazy loading: ao rolar perto do fim da grid, promove mais uma pagina do buffer.</summary>
     private void OnEventsScrollChanged(object sender, ScrollChangedEventArgs e)
     {

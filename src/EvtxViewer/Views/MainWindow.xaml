@@ -34,6 +34,9 @@
             <MenuItem Header="_Ajuda">
                 <MenuItem Header="_Sobre" Command="{Binding ShowAboutCommand}"/>
                 <MenuItem Header="Lista de _filtros personalizados..." Click="OnShowFiltersHelp"/>
+                <Separator/>
+                <MenuItem Header="Reiniciar como _administrador" Click="OnRestartAsAdmin"
+                          ToolTip="Necessario para ler o canal Security e outros protegidos"/>
             </MenuItem>
         </Menu>
 
@@ -289,6 +292,7 @@
                     <DockPanel>
                         <DockPanel DockPanel.Dock="Top">
                             <TextBlock Text="📋 Log de Erros" FontWeight="Bold" Padding="6,3" VerticalAlignment="Center"/>
+                            <Button Content="Copiar tudo" Click="OnCopyAllLog" DockPanel.Dock="Right" Margin="4" Padding="6,1"/>
                             <Button Content="Limpar" Command="{Binding ClearLogCommand}" DockPanel.Dock="Right" Margin="4" Padding="6,1"/>
                         </DockPanel>
                         <ListBox ItemsSource="{Binding LogMessages}" FontFamily="Consolas" FontSize="11">

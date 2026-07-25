@@ -208,6 +208,11 @@ public sealed class MainViewModel : ViewModelBase
                     if (batch.Count > 0) _cache.InsertBatch(key, batch);
                     Log($"Warm-up pronto: {ch} ({_cache.Count(key)} eventos no cache)");
                 }
+                catch (EvtxReadException ex)
+                {
+                    // Acesso negado (ex: Security sem admin) e esperado - loga como info, nao erro.
+                    Log($"Warm-up {ch} indisponivel: {ex.Message} (requer admin?)");
+                }
                 catch (Exception ex)
                 {
                     Log($"Warm-up {ch} falhou: {ex.Message}");
@@ -279,7 +284,60 @@ public sealed class MainViewModel : ViewModelBase
             description: "Eventos de inicio/fim de evento (log), estimativa de uptime."));
         LogTree.Add(sysFilters);
 
-        // 4. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir; inicia recolhido)
+        // 4. Filtros de Hardware e Disco
+        var hw = Group("Filtros de Hardware e Disco");
+        hw.Children.Add(new LogNode("Erros de disco e bad blocks",
+            channelName: "System", filterIds: "7,11,9,15,51,52,153,129,1001",
+            description: "Erros de leitura/gravacao, bad blocks, timeouts de disco (disk, Ntfs, disk Controller)."));
+        hw.Children.Add(new LogNode("Eventos de Plug and Play",
+            channelName: "System", filterIds: "20001,20002,20003,20010,20011,20012,20013,20014,20015",
+            description: "Deteccao/instalacao/remocao de dispositivos PnP."));
+        LogTree.Add(hw);
+
+        // 5. Filtros de Energia e Bateria
+        var power = Group("Filtros de Energia");
+        power.Children.Add(new LogNode("Reinicios e quedas de energia",
+            channelName: "System", filterIds: "41,6008,1001",
+            description: "Kernel-Power 41 (reinicio inesperado), BugCheck, desligamento sujo."));
+        power.Children.Add(new LogNode("Suspensao, hibernacao e bateria",
+            channelName: "System", filterIds: "42,107,109,131,506,507",
+            description: "Entrada/saida de suspensao, hibernacao, eventos de bateria."));
+        LogTree.Add(power);
+
+        // 6. Filtros de Rede e Conectividade
+        var net = Group("Filtros de Rede");
+        net.Children.Add(new LogNode("Wi-Fi e adaptadores sem fio",
+            channelName: "System", filterIds: "4000,4001,4002,4200,4201,4202,4203",
+            description: "Conexao/desconexao de WLAN, troca de rede, quedas de Wi-Fi."));
+        net.Children.Add(new LogNode("DHCP e configuracao de IP",
+            channelName: "System", filterIds: "1001,1002,1003,1010,1014,50104",
+            description: "Obtencao/renovacao/erro de DHCP, conflitos de IP, falhas DNS (1014)."));
+        net.Children.Add(new LogNode("Time (NTP) e sincronizacao de relogio",
+            channelName: "System", filterIds: "142,143,144,145,146,52,53",
+            description: "Sincronizacao com servidor de hora, mudancas de horario/verao."));
+        LogTree.Add(net);
+
+        // 7. Filtros de Windows Update e Instalacoes
+        var upd = Group("Filtros de Windows Update");
+        upd.Children.Add(new LogNode("Busca e download de atualizacoes",
+            channelName: "Setup", filterIds: "1,2,3",
+            description: "Inicio/fim de busca e download de pacotes do Windows Update (canal Setup)."));
+        upd.Children.Add(new LogNode("Falhas de instalacao",
+            channelName: "Setup", filterIds: "3,4,5,7",
+            description: "Atualizacoes que falharam ao instalar ou exigiram reboot."));
+        LogTree.Add(upd);
+
+        // 8. Filtros de Aplicativo (crashes)
+        var appCrash = Group("Filtros de Aplicativo");
+        appCrash.Children.Add(new LogNode("Travamentos e excecoes (.NET, etc)",
+            channelName: "Application", filterIds: "1000,1001,1002,1023,1026",
+            description: "Aplicativos que pararam de funcionar, CLR exceptions, AppCrash."));
+        appCrash.Children.Add(new LogNode("Erros comuns de servicos de app",
+            channelName: "Application", filterIds: "3000,3001,3002,3003,3004,3005,3333,3334",
+            description: "Erros genericos reportados por aplicativos no log Application."));
+        LogTree.Add(appCrash);
+
+        // 9. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir; inicia recolhido)
         var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true) { IsExpanded = false };
         LogTree.Add(apps);
     }
@@ -391,8 +449,18 @@ public sealed class MainViewModel : ViewModelBase
             if (t.IsFaulted)
             {
                 var ex = t.Exception?.InnerException ?? t.Exception;
-                StatusText = "Erro: " + (ex?.Message ?? "?");
-                Log("ERRO carga: " + (ex?.ToString() ?? "?"));
+                // EvtxReadException (ex: acesso negado ao Security sem admin): mensagem
+                // curta e amigavel, sem poluir o log com stack trace.
+                if (ex is EvtxReadException ere)
+                {
+                    StatusText = "Indisponivel: " + ere.Message;
+                    Log("Carga indisponivel: " + ere.Message + " (tente executar como administrador)");
+                }
+                else
+                {
+                    StatusText = "Erro: " + (ex?.Message ?? "?");
+                    Log("ERRO carga: " + (ex?.ToString() ?? "?"));
+                }
                 return;
             }
             Log($"Carga OK: {BufferedCount} eventos no cache.");
