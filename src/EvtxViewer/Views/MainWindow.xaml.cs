@@ -19,6 +19,9 @@ public partial class MainWindow : Window
         // do alvo com foco. Habilita o ContextMenu "Copiar texto" (estilo global).
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, OnCopyExecuted, OnCopyCanExecute));
 
+        // Ao falhar carga por acesso negado, pergunta se o usuario quer elevar (UAC).
+        _vm.AdminElevationRequested += OnAdminElevationRequested;
+
         // Glue: liga cada ColumnToggle do ViewModel a Visibility da DataGridColumn.
         var colByName = new System.Collections.Generic.Dictionary<string, DataGridColumn>
         {
@@ -87,7 +90,27 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Reinicia o app com privilegios de administrador (UAC) para ler canal Security.</summary>
-    private void OnRestartAsAdmin(object sender, RoutedEventArgs e)
+    private void OnRestartAsAdmin(object sender, RoutedEventArgs e) => RestartElevated();
+
+    /// <summary>Dialogo: carga falhou por acesso negado. Pergunta se eleva via UAC.</summary>
+    private void OnAdminElevationRequested(string label)
+    {
+        // So pergunta uma vez por sessao pra nao ficar chato em retry automatico.
+        if (_adminAsked) return;
+        _adminAsked = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            var r = MessageBox.Show(this,
+                $"O log '{label}' exige privilegios de administrador.\n\nDeseja reiniciar o programa como administrador?",
+                "Acesso negado", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.Yes);
+            if (r == MessageBoxResult.Yes) RestartElevated();
+        });
+    }
+    private bool _adminAsked;
+
+    /// <summary>Reinicia o processo elevando via UAC (Verb=runas) e fecha a janela atual.</summary>
+    private void RestartElevated()
     {
         try
         {
@@ -100,7 +123,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show(this, "Nao foi possivel elevar: " + ex.Message,
+            MessageBox.Show(this, "Nao foi possivel elevar: " + ex.Message,
                 "Admin", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

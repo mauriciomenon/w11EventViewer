@@ -19,6 +19,12 @@ namespace EvtxViewer.ViewModels;
 /// </summary>
 public sealed class MainViewModel : ViewModelBase
 {
+    /// <summary>
+    /// Disparado quando uma carga falha por acesso negado (canal protegido, ex: Security).
+    /// A View assina e mostra o dialogo de elevacao (UAC). Carrega o label da carga.
+    /// </summary>
+    public event Action<string>? AdminElevationRequested;
+
     private readonly EvtxReader _reader = new();
     private CancellationTokenSource? _cts;
     private readonly DispatcherTimer _searchDebounce = new()
@@ -337,6 +343,63 @@ public sealed class MainViewModel : ViewModelBase
             description: "Erros genericos reportados por aplicativos no log Application."));
         LogTree.Add(appCrash);
 
+        // 9. Filtros de Instalacao/Desinstalacao de Software
+        var sw = Group("Filtros de Software e Instalacao");
+        sw.Children.Add(new LogNode("Instalacao e remocao de pacotes MSI",
+            channelName: "Application", filterIds: "1033,1034,11707,11708,11724,11725,11729,11730",
+            description: "MsiInstaller: instalacoes/remocoes concluidas ou falhas de pacotes MSI."));
+        sw.Children.Add(new LogNode("Tarefas agendadas (Task Scheduler)",
+            channelName: "System", filterIds: "100,102,103,107,108,129,130,200,201,202,329",
+            description: "Tarefas agendadas iniciadas/concluidas/falhadas pelo agendador de tarefas."));
+        LogTree.Add(sw);
+
+        // 10. Filtros de Seguranca do Windows (Defender)
+        var def = Group("Filtros de Seguranca Windows Defender");
+        def.Children.Add(new LogNode("Deteccao de ameacas e malware",
+            channelName: "Application", filterIds: "1116,1117,1118,1119,1150,1151,2000,2001",
+            description: "Microsoft-Windows-Windows Defender: malware detectado, removido, alteracoes de estado."));
+        def.Children.Add(new LogNode("Atualizacoes de assinatura",
+            channelName: "Application", filterIds: "2000,2001,2002,2003,2004,2005",
+            description: "Sucesso/falha de atualizacao das assinaturas de virus do Defender."));
+        LogTree.Add(def);
+
+        // 11. Filtros de Politicas de Grupo (GPO)
+        var gpo = Group("Filtros de Politicas de Grupo");
+        gpo.Children.Add(new LogNode("Aplicacao de politicas (GPO)",
+            channelName: "System", filterIds: "1500,1501,1502,1503,4112,5312,5313,7016",
+            description: "Sucesso/falha no processamento de GPOs de computador e usuario (Group Policy)."));
+        gpo.Children.Add(new LogNode("Mapeamento de unidades e scripts de logon",
+            channelName: "System", filterIds: "8192,8193,8194,4099,4112",
+            description: "Scripts de logon, mapeamentos de rede aplicados via GPO."));
+        LogTree.Add(gpo);
+
+        // 12. Filtros de Recursos e Desempenho
+        var perf = Group("Filtros de Desempenho e Recursos");
+        perf.Children.Add(new LogNode("Esgotamento de memoria (Resource Exhaustion)",
+            channelName: "System", filterIds: "2004,2005,2000,2001,2002,2003",
+            description: "Diagnosis-Performance: memoria quase esgotada, commit limit atingido."));
+        perf.Children.Add(new LogNode("Lentidao de inicializacao e desligamento",
+            channelName: "System", filterIds: "100,101,102,103,109,200,201,202",
+            description: "Eventos de boot/shutdown lentos (Diagnosis-Performance / Kernel-Boot)."));
+        LogTree.Add(perf);
+
+        // 13. Filtros de Servicos e Drivers (detalhado)
+        var svc = Group("Filtros de Servicos e Drivers");
+        svc.Children.Add(new LogNode("Servicos parados/crash",
+            channelName: "System", filterIds: "7031,7032,7034,7036,7040,7041,7045",
+            description: "Service Control Manager: servicos que pararam, travaram, foram alterados ou novos."));
+        svc.Children.Add(new LogNode("Falhas de driver e PnP",
+            channelName: "System", filterIds: "7000,7001,7002,7009,7022,7023,7024,7026,20001,20002",
+            description: "Servicos/drivers que falharam ao iniciar, eventos de Plug and Play."));
+        LogTree.Add(svc);
+
+        // 14. Filtros de Ativacao do Windows e Licenca
+        var lic = Group("Filtros de Ativacao e Licenca");
+        lic.Children.Add(new LogNode("Estado de ativacao do Windows",
+            channelName: "Application", filterIds: "8192,8193,8194,8195,8196,8197,8198,8199",
+            description: "LicenseActivation/Spp: ativacao, KMS, status de licenca do Windows/Office."));
+        LogTree.Add(lic);
+
         // 9. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir; inicia recolhido)
         var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true) { IsExpanded = false };
         LogTree.Add(apps);
@@ -454,7 +517,17 @@ public sealed class MainViewModel : ViewModelBase
                 if (ex is EvtxReadException ere)
                 {
                     StatusText = "Indisponivel: " + ere.Message;
-                    Log("Carga indisponivel: " + ere.Message + " (tente executar como administrador)");
+                    bool acessoNegado = ere.Message.Contains("acesso negado", StringComparison.OrdinalIgnoreCase)
+                                     || ere.Message.Contains("access denied", StringComparison.OrdinalIgnoreCase);
+                    if (acessoNegado)
+                    {
+                        Log("Carga exige administrador: " + label);
+                        AdminElevationRequested?.Invoke(label);
+                    }
+                    else
+                    {
+                        Log("Carga indisponivel: " + ere.Message + " (tente executar como administrador)");
+                    }
                 }
                 else
                 {
