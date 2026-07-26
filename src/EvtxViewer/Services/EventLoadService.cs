@@ -4,7 +4,9 @@ using EvtxViewer.Storage;
 
 namespace EvtxViewer.Services;
 
-internal sealed class EventLoadService(EventCache cache)
+internal sealed class EventLoadService(
+    EventCache cache,
+    Action<string> log)
 {
     private const int BatchSize = 1000;
 
@@ -25,7 +27,7 @@ internal sealed class EventLoadService(EventCache cache)
                 loadStarted,
                 progressChanged,
                 cancellationToken),
-            cancellationToken);
+            CancellationToken.None);
 
     private async Task<EventLoadResult> LoadCoreAsync(
         Func<CancellationToken, IEnumerable<EventRecord>> producer,
@@ -92,6 +94,7 @@ internal sealed class EventLoadService(EventCache cache)
         {
             Trace.WriteLine(
                 "Falha ao descartar carga incompleta: " + ex);
+            log("ERRO ao descartar carga incompleta: " + ex.Message);
         }
     }
 }

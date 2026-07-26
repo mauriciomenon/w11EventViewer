@@ -156,7 +156,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         _cache = new EventCache(EventCacheLocation.GetDefaultPath());
         _exporter = new CachedEventExporter(_cache);
-        _loadService = new EventLoadService(_cache);
+        _loadService = new EventLoadService(_cache, Log);
         _queryService = new EventQueryService(_cache);
         EventsView = CollectionViewSource.GetDefaultView(Events);
 
