@@ -3,13 +3,13 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
-using System.Text;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
-using EvtxViewer.Storage;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
+using EvtxViewer.Services;
+using EvtxViewer.Storage;
 using Microsoft.Win32;
 
 namespace EvtxViewer.ViewModels;
@@ -27,6 +27,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     public event Action<string>? AdminElevationRequested;
 
     private readonly EvtxReader _reader = new();
+    private readonly EventCache _cache;
+    private readonly CachedEventExporter _exporter;
+    private readonly EventLoadService _loadService;
+    private readonly EventQueryService _queryService;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _queryCts;
     private CancellationTokenSource? _exportCts;
@@ -53,37 +57,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     };
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
-
-    /// <summary>Cache SQLite persistente. Substitui o buffer em RAM.
-    /// Nome do arquivo inclui o MachineGuid da maquina para evitar misturar dados
-    /// ao copiar o exe/config para outra maquina (cache sempre comeca vazio la).</summary>
-    private readonly EventCache _cache = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "smin_event_viewer", "events-" + ReadMachineGuid() + ".sqlite"));
-
-    /// <summary>Le o MachineGuid do Windows (HKLM\Cryptography). Sem admin.</summary>
-    private static string ReadMachineGuid()
-    {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
-            if (key?.GetValue("MachineGuid") is string g && !string.IsNullOrWhiteSpace(g))
-                return SanitizeFileName(g);
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine("Falha ao ler MachineGuid: " + ex.Message);
-        }
-        return "unknown";
-    }
-
-    private static string SanitizeFileName(string s)
-    {
-        var sb = new StringBuilder(s.Length);
-        foreach (var c in s)
-            sb.Append(System.IO.Path.GetInvalidFileNameChars().Contains(c) ? '_' : c);
-        return sb.ToString();
-    }
 
     private CacheLoad? _currentCacheLoad;
     private bool _currentLoadComplete;
@@ -181,6 +154,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
     public MainViewModel()
     {
+        _cache = new EventCache(EventCacheLocation.GetDefaultPath());
+        _exporter = new CachedEventExporter(_cache);
+        _loadService = new EventLoadService(_cache);
+        _queryService = new EventQueryService(_cache);
         EventsView = CollectionViewSource.GetDefaultView(Events);
 
         _searchDebounce.Tick += (_, _) => { _searchDebounce.IsEnabled = false; RefreshFilter(); };
@@ -390,58 +367,33 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         CancellationTokenSource cts,
         Task previousTask)
     {
-        CacheLoad? load = null;
         var token = cts.Token;
         try
         {
-            try
-            {
-                await previousTask.ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Trace.WriteLine("Carga anterior terminou com erro: " + ex.Message);
-            }
-
-            token.ThrowIfCancellationRequested();
-            load = _cache.BeginLoad(loadKey, sourceVersion);
-            await InvokeOnUiAsync(() =>
-            {
-                if (IsCurrentLoad(generation, cts))
-                    _currentCacheLoad = load;
-            }).ConfigureAwait(false);
-
-            var count = 0;
-            var batch = new List<EventRecord>(1000);
-            foreach (var record in producer(token))
-            {
-                token.ThrowIfCancellationRequested();
-                batch.Add(record);
-                count++;
-                if (batch.Count < 1000)
-                    continue;
-
-                _cache.InsertBatch(load, batch, token);
-                batch.Clear();
-                await ReportLoadProgressAsync(generation, cts, count).ConfigureAwait(false);
-            }
-
-            if (batch.Count > 0)
-                _cache.InsertBatch(load, batch, token);
-            token.ThrowIfCancellationRequested();
-            _cache.CompleteLoad(load);
+            var result = await _loadService.LoadAsync(
+                producer,
+                loadKey,
+                sourceVersion,
+                previousTask,
+                load => InvokeOnUiAsync(() =>
+                {
+                    if (IsCurrentLoad(generation, cts))
+                        _currentCacheLoad = load;
+                }),
+                count => ReportLoadProgressAsync(generation, cts, count),
+                token).ConfigureAwait(false);
 
             await InvokeOnUiAsync(() =>
             {
                 if (!IsCurrentLoad(generation, cts))
                     return;
 
-                _currentCacheLoad = load;
+                _currentCacheLoad = result.Load;
                 _currentLoadComplete = true;
                 IsLoading = false;
-                Progress = count;
-                SetBufferedCount(count);
-                Log($"Carga OK: {count} eventos no cache.");
+                Progress = result.Count;
+                SetBufferedCount(result.Count);
+                Log($"Carga OK: {result.Count} eventos no cache.");
                 RefreshFilter();
                 CommandManager.InvalidateRequerySuggested();
             }).ConfigureAwait(false);
@@ -450,8 +402,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         {
             lock (_operationSync)
                 _queryCts?.Cancel();
-            if (load is not null)
-                TryAbortLoad(load);
             await InvokeOnUiAsync(() =>
             {
                 if (!IsCurrentLoad(generation, cts))
@@ -469,8 +419,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         {
             lock (_operationSync)
                 _queryCts?.Cancel();
-            if (load is not null)
-                TryAbortLoad(load);
             await InvokeOnUiAsync(() => HandleLoadFailure(ex, label, generation, cts))
                 .ConfigureAwait(false);
         }
@@ -539,12 +487,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             Log("ERRO carga: " + ex);
         }
         CommandManager.InvalidateRequerySuggested();
-    }
-
-    private void TryAbortLoad(CacheLoad load)
-    {
-        try { _cache.AbortLoad(load); }
-        catch (Exception ex) { Log("ERRO ao descartar carga incompleta: " + ex.Message); }
     }
 
     /// <summary>Promove a proxima pagina filtrada do cache para a grid.</summary>
@@ -708,25 +650,15 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         var token = cts.Token;
         try
         {
-            var result = await Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                var (records, nextCursor) = _cache.PageAfter(
-                    load, cursor, PageSize, filter, minOccurrences, sort, token);
-                if (!reset)
-                    return new CacheQueryResult(
-                        0, 0, records, nextCursor, null);
-
-                var rawCount = _cache.Count(
-                    load, cancellationToken: token);
-                var matchedCount = _cache.Count(
-                    load, filter, minOccurrences, token);
-                var eventIds = _cache.CountEventIds(
-                    load, filter, minOccurrences, token);
-                token.ThrowIfCancellationRequested();
-                return new CacheQueryResult(
-                    rawCount, matchedCount, records, nextCursor, eventIds);
-            }, token).ConfigureAwait(false);
+            var result = await _queryService.QueryAsync(
+                load,
+                filter,
+                minOccurrences,
+                sort,
+                cursor,
+                reset,
+                PageSize,
+                token).ConfigureAwait(false);
 
             await InvokeOnUiAsync(() =>
             {
@@ -1061,32 +993,16 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         CancellationTokenSource cts)
     {
         var token = cts.Token;
-        var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var count = await Task.Run(() =>
-            {
-                var total = _cache.Count(load, filter, minOccurrences, token);
-                var records = _cache.Enumerate(
-                    load, filter, minOccurrences, sort, token);
-                switch (extension)
-                {
-                    case ".csv":
-                        ExportService.ToCsv(records, temporary);
-                        break;
-                    case ".json":
-                        ExportService.ToJson(records, temporary);
-                        break;
-                    case ".xml":
-                        ExportXml(records, temporary, token);
-                        break;
-                    default:
-                        throw new InvalidOperationException("Formato de exportacao invalido.");
-                }
-                token.ThrowIfCancellationRequested();
-                File.Move(temporary, destination, overwrite: true);
-                return total;
-            }, token).ConfigureAwait(false);
+            var count = await _exporter.ExportEventsAsync(
+                load,
+                filter,
+                minOccurrences,
+                sort,
+                extension,
+                destination,
+                token).ConfigureAwait(false);
 
             await InvokeOnUiAsync(() =>
             {
@@ -1124,7 +1040,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         finally
         {
-            TryDeleteTemporaryFile(temporary);
             await InvokeOnUiAsync(() =>
             {
                 lock (_operationSync)
@@ -1141,25 +1056,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             lock (_operationSync)
                 cts.Dispose();
         }
-    }
-
-    private static void ExportXml(
-        IEnumerable<EventRecord> records,
-        string path,
-        CancellationToken token)
-    {
-        using var writer = new StreamWriter(path, false, new UTF8Encoding(false));
-        writer.Write("<Events>");
-        foreach (var record in records)
-        {
-            token.ThrowIfCancellationRequested();
-            var body = record.Xml ?? "<Event/>";
-            if (body.StartsWith("<Event", StringComparison.OrdinalIgnoreCase))
-                writer.Write(body);
-            else
-                writer.Write("<Event>" + body + "</Event>");
-        }
-        writer.Write("</Events>");
     }
 
     /// <summary>Exporta a contagem de EventIDs do resultado filtrado completo.</summary>
@@ -1198,27 +1094,14 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         long generation,
         CancellationTokenSource cts)
     {
-        var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var uniqueCount = await Task.Run(() =>
-            {
-                cts.Token.ThrowIfCancellationRequested();
-                var counts = _cache.CountEventIds(
-                    load, filter, minOccurrences, cts.Token);
-                using (var writer = new StreamWriter(temporary, false, new UTF8Encoding(false)))
-                {
-                    writer.WriteLine("EventId,Quantidade");
-                    foreach (var (eventId, count) in counts)
-                    {
-                        cts.Token.ThrowIfCancellationRequested();
-                        writer.WriteLine($"{eventId},{count}");
-                    }
-                }
-                cts.Token.ThrowIfCancellationRequested();
-                File.Move(temporary, destination, overwrite: true);
-                return counts.Count;
-            }, cts.Token).ConfigureAwait(false);
+            var uniqueCount = await _exporter.ExportIdsAsync(
+                load,
+                filter,
+                minOccurrences,
+                destination,
+                cts.Token).ConfigureAwait(false);
 
             await InvokeOnUiAsync(() =>
             {
@@ -1256,7 +1139,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         finally
         {
-            TryDeleteTemporaryFile(temporary);
             await InvokeOnUiAsync(() =>
             {
                 lock (_operationSync)
@@ -1272,19 +1154,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             }).ConfigureAwait(false);
             lock (_operationSync)
                 cts.Dispose();
-        }
-    }
-
-    private static void TryDeleteTemporaryFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine("Falha ao remover arquivo temporario: " + ex.Message);
         }
     }
 
@@ -1367,87 +1236,4 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         System.Windows.MessageBox.Show(msg, "Sobre", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
     }
 
-    private sealed record CacheQueryResult(
-        int RawCount,
-        int MatchedCount,
-        IReadOnlyList<EventRecord> Records,
-        EventPageCursor? Cursor,
-        IReadOnlyList<(int EventId, int Count)>? EventIds);
-}
-
-public sealed class SeverityToggle(EventSeverity severity, bool initial, Action<bool> onChange) : ViewModelBase
-{
-    public EventSeverity Severity { get; } = severity;
-    private bool _isChecked = initial;
-    public bool IsChecked { get => _isChecked; set { if (Set(ref _isChecked, value)) onChange(value); } }
-}
-
-public sealed class ColumnToggle : ViewModelBase
-{
-    public ColumnToggle(string key, string header, bool initial) { Key = key; Header = header; _isVisible = initial; }
-    public string Key { get; }
-    public string Header { get; }
-    private bool _isVisible;
-    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
-}
-
-/// <summary>No da arvore de logs (grupo ou channel). Nao é um UserControl - puro modelo.</summary>
-public sealed class LogNode : ViewModelBase
-{
-    public LogNode(string name, string? channelName = null, bool isGroup = false,
-                   bool isDynamic = false, string? customQuery = null,
-                   string? filterIds = null, string? description = null)
-    {
-        Name = name; ChannelName = channelName; IsGroup = isGroup;
-        IsDynamic = isDynamic; CustomQuery = customQuery;
-        FilterIds = filterIds; Description = description;
-    }
-    public string Name { get; }
-    public string? ChannelName { get; }
-    public bool IsGroup { get; }
-    public bool IsDynamic { get; }
-    public string? CustomQuery { get; }
-    /// <summary>Lista de EventIDs separados por virgula para filtros personalizados.</summary>
-    public string? FilterIds { get; }
-    /// <summary>Descricao humana do que o filtro faz (mostrada na caixa de ajuda).</summary>
-    public string? Description { get; }
-    /// <summary>Texto de tooltip (mouse-over) do no: descricao + IDs, se houver.</summary>
-    public string ToolTipText =>
-        string.IsNullOrEmpty(Description)
-            ? (IsGroup ? "Grupo de logs" : "Clique para carregar: " + Name)
-            : (FilterIds != null ? $"{Description}\nIDs: {FilterIds}" : Description);
-    public ObservableCollection<LogNode> Children { get; } = [];
-    private bool _isExpanded;
-    public bool IsExpanded { get => _isExpanded; set => Set(ref _isExpanded, value); }
-}
-
-/// <summary>Descreve uma carga para permitir refresh ("Atualizar").</summary>
-public sealed class LoadRequest
-{
-    public LoadKind Kind { get; init; }
-    public string Source { get; init; } = string.Empty;
-    public string? FilterIds { get; init; }
-}
-
-public enum LoadKind { File, Channel }
-
-/// <summary>Linha da caixa lateral de EventIDs (id + contagem).</summary>
-public sealed class EventIdCount(int id, int count) : ViewModelBase
-{
-    public int EventId { get; } = id;
-    public int Count { get; } = count;
-    public string Display => $"{EventId,-8} {Count,6}";
-    public string ToolTipText => $"EventID {EventId}: {Count} ocorrencias. Clique 2x para filtrar so por este ID.";
-}
-
-/// <summary>Snapshot imutavel dos filtros para "Desfazer".</summary>
-internal sealed class FilterSnapshot
-{
-    public string SearchText { get; init; } = string.Empty;
-    public string ExcludeText { get; init; } = string.Empty;
-    public string IdFilterText { get; init; } = string.Empty;
-    public string ExcludeIdFilterText { get; init; } = string.Empty;
-    public string ProviderFilterText { get; init; } = string.Empty;
-    public int MinOccurrences { get; init; }
-    public bool[] SeverityToggles { get; init; } = [];
 }
