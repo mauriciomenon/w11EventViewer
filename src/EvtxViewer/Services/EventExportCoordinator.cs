@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using EvtxViewer.Core;
 using EvtxViewer.Storage;
@@ -68,34 +69,37 @@ internal sealed class EventExportCoordinator(
 
     public void Cancel()
     {
+        CancellationTokenSource? cancellation;
         lock (_sync)
         {
             if (_state != ExportState.Running || _cancellation is null)
                 return;
 
             _state = ExportState.CancellationRequested;
-            _cancellation.Cancel();
+            cancellation = _cancellation;
         }
-        stateChanged();
+
+        CancelSafely(cancellation, "Cancel");
+        NotifyStateChangedSafely("Cancel");
     }
 
     public void Supersede()
     {
-        var changed = false;
+        CancellationTokenSource? cancellation;
         lock (_sync)
         {
             ++_generation;
-            if (_cancellation is not null)
-            {
+            cancellation = _cancellation;
+            _cancellation = null;
+            if (cancellation is not null)
                 _state = ExportState.Superseded;
-                _cancellation.Cancel();
-                _cancellation = null;
-                changed = true;
-            }
         }
 
-        if (changed)
-            stateChanged();
+        if (cancellation is null)
+            return;
+
+        CancelSafely(cancellation, "Supersede");
+        NotifyStateChangedSafely("Supersede");
     }
 
     private Task StartAsync(
@@ -107,19 +111,17 @@ internal sealed class EventExportCoordinator(
         string failureLogPrefix)
     {
         var cancellation = new CancellationTokenSource();
+        CancellationTokenSource? previous;
         long generation;
         lock (_sync)
         {
             generation = ++_generation;
-            if (_cancellation is not null)
-            {
-                _state = ExportState.Superseded;
-                _cancellation.Cancel();
-            }
+            previous = _cancellation;
             _cancellation = cancellation;
             _state = ExportState.Running;
         }
 
+        CancelSafely(previous, "replacement");
         return RunAsync(
             generation,
             cancellation,
@@ -227,7 +229,7 @@ internal sealed class EventExportCoordinator(
                             setStatus("Exportacao cancelada.");
                     }
                 }
-                stateChanged();
+                NotifyStateChangedSafely("cleanup");
             }).ConfigureAwait(false);
         }
         finally
@@ -241,6 +243,54 @@ internal sealed class EventExportCoordinator(
         CancellationTokenSource cancellation) =>
         generation == _generation
         && ReferenceEquals(_cancellation, cancellation);
+
+    private void CancelSafely(
+        CancellationTokenSource? cancellation,
+        string operation)
+    {
+        if (cancellation is null)
+            return;
+
+        try
+        {
+            cancellation.Cancel();
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackFailure(
+                $"callback de cancelamento ({operation})",
+                ex);
+        }
+    }
+
+    private void NotifyStateChangedSafely(string operation)
+    {
+        try
+        {
+            stateChanged();
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackFailure(
+                $"callback de estado ({operation})",
+                ex);
+        }
+    }
+
+    private void ReportCallbackFailure(string callback, Exception exception)
+    {
+        var message = $"ERRO {callback}: {exception}";
+        Trace.WriteLine(message);
+        try
+        {
+            log(message);
+        }
+        catch (Exception logException)
+        {
+            Trace.WriteLine(
+                $"ERRO callback de log ao registrar {callback}: {logException}");
+        }
+    }
 
     private enum ExportState
     {
