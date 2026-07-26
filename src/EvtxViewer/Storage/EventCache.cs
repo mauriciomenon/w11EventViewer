@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
+using EvtxViewer.Services;
 using Microsoft.Data.Sqlite;
 
 namespace EvtxViewer.Storage;
@@ -312,6 +314,99 @@ public sealed class EventCache : IDisposable
         command.Transaction = transaction;
         var where = EventCacheQuery.BuildWhere(command, load, query);
         command.CommandText = "SELECT COUNT(*) FROM events WHERE " + where;
+        object? scalar;
+        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
+            scalar = TranslateCancellation(command.ExecuteScalar, cancellationToken);
+        var result = Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return result;
+    }
+
+    internal IReadOnlyList<EventAnalysisSignal> AggregateAnalysisSignals(
+        CacheLoad load,
+        EventQuerySpec? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var connection = OpenReadConnection();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        EnsureCompleted(connection, load, transaction);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        var where = EventCacheQuery.BuildWhere(command, load, query);
+        command.CommandText = $"""
+            SELECT log_name,
+                   provider,
+                   event_id,
+                   level,
+                   CAST(strftime('%H', time_created) AS INTEGER) AS hour,
+                   COUNT(*) AS quantity
+            FROM events
+            WHERE {where}
+            GROUP BY log_name, provider, event_id, level, hour
+            ORDER BY quantity DESC
+            """;
+
+        var result = new List<EventAnalysisSignal>();
+        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
+        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
+        {
+            while (TranslateCancellation(reader.Read, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                result.Add(new EventAnalysisSignal(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetInt32(2),
+                    checked((byte)reader.GetInt64(3)),
+                    reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
+                    reader.GetInt32(5)));
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return result;
+    }
+
+    internal int CountAnalysisTextMatches(
+        CacheLoad load,
+        EventQuerySpec query,
+        string logName,
+        string provider,
+        IReadOnlyList<string> terms,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(logName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        ArgumentNullException.ThrowIfNull(terms);
+        if (terms.Count == 0)
+            throw new ArgumentException("At least one analysis term is required.", nameof(terms));
+
+        cancellationToken.ThrowIfCancellationRequested();
+        using var connection = OpenReadConnection();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        EnsureCompleted(connection, load, transaction);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        var where = EventCacheQuery.BuildWhere(command, load, query);
+        command.Parameters.AddWithValue("$textualLog", logName);
+        command.Parameters.AddWithValue("$textualProvider", provider);
+        command.Parameters.AddWithValue("$textualTerms", JsonSerializer.Serialize(terms));
+        command.CommandText = $"""
+            SELECT COUNT(*)
+            FROM events
+            WHERE {where}
+              AND log_name COLLATE ORDINAL_NOCASE=$textualLog
+              AND provider COLLATE ORDINAL_NOCASE=$textualProvider
+              AND EXISTS (
+                  SELECT 1
+                  FROM json_each($textualTerms) AS term
+                  WHERE contains_ordinal_nocase(message, CAST(term.value AS TEXT))
+                     OR contains_ordinal_nocase(xml, CAST(term.value AS TEXT))
+              )
+            """;
+
         object? scalar;
         using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
             scalar = TranslateCancellation(command.ExecuteScalar, cancellationToken);
@@ -772,6 +867,25 @@ public sealed class EventCache : IDisposable
         var readable = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         if (readable != 1)
             throw new InvalidOperationException("A geracao de cache nao esta mais disponivel.");
+    }
+
+    private static void EnsureCompleted(
+        SqliteConnection connection,
+        CacheLoad load,
+        SqliteTransaction transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT COUNT(*)
+            FROM loads
+            WHERE load_key=$loadKey AND generation=$generation
+            """;
+        command.Parameters.AddWithValue("$loadKey", load.LoadKey);
+        command.Parameters.AddWithValue("$generation", load.Generation);
+        var completed = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (completed != 1)
+            throw new InvalidOperationException("A carga de cache ainda nao foi concluida.");
     }
 
     private void CleanupCompletedLoads(CacheLoad? currentLoad = null)
