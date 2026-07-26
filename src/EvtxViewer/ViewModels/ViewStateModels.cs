@@ -115,6 +115,7 @@ public sealed class LoadRequest
     public LoadKind Kind { get; init; }
     public string Source { get; init; } = string.Empty;
     public string? FilterIds { get; init; }
+    public IReadOnlyCollection<string>? ProviderAliases { get; init; }
 }
 
 public enum LoadKind

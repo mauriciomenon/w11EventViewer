@@ -206,7 +206,8 @@ internal static class AnalysisProfileCatalog
         string categoryName, string displayName, string? productId, string channelName,
         IReadOnlyList<string> providers, int[] eventIds) =>
         new(id, familyId, categoryId, categoryName, displayName, productId, channelName,
-            Text(providers.ToArray()), Ids(eventIds), NoText, AnalysisConfidence.Exact, true,
+            Text(providers.ToArray()), Ids(eventIds), NoText, AnalysisConfidence.Exact,
+            productId is null,
             $"Regra exata: {displayName}.");
 
     private static AnalysisProductProfile Product(string id, string displayName, params string[] aliases) =>

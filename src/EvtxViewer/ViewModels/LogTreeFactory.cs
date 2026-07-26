@@ -42,7 +42,6 @@ internal static class LogTreeFactory
         roots.Add(new LogNode(
             "Logs de Aplicativos e Servicos",
             isGroup: true,
-            isDynamic: true,
             systemKey: "application-service-logs"));
 
         return roots;

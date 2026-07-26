@@ -22,6 +22,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
     private string _providerFilterText = string.Empty;
     private int _minOccurrences;
     private string? _appliedPresetFilterIds;
+    private string? _appliedPresetProviders;
     private FilterSnapshot? _undoSnapshot;
     private bool _updating;
 
@@ -78,7 +79,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
         };
     }
 
-    public void ApplyPreset(string? filterIds)
+    public void ApplyPreset(string? filterIds, IReadOnlyCollection<string>? providerAliases = null)
     {
         _updating = true;
         try
@@ -94,11 +95,39 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
                     IdFilterText = string.Empty;
                 _appliedPresetFilterIds = null;
             }
+
+            var providers = providerAliases is { Count: > 0 }
+                ? string.Join(',', providerAliases)
+                : null;
+            if (providers is not null)
+            {
+                ProviderFilterText = providers;
+                _appliedPresetProviders = providers;
+            }
+            else
+            {
+                if (_appliedPresetProviders == ProviderFilterText)
+                    ProviderFilterText = string.Empty;
+                _appliedPresetProviders = null;
+            }
         }
         finally
         {
             _updating = false;
         }
+    }
+
+    internal void ApplyAnalysisSelection(AnalysisPresetSelection selection)
+    {
+        var eventIds = selection.Rules.SelectMany(rule => rule.EventIds)
+            .Distinct()
+            .Order()
+            .Select(id => id.ToString())
+            .ToArray();
+        var providers = selection.Rules.SelectMany(rule => rule.ProviderAliases)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        ApplyPreset(eventIds.Length == 0 ? null : string.Join(',', eventIds), providers);
     }
 
     public void FilterById(EventIdCount eventId)
@@ -152,6 +181,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
             ProviderFilterText = string.Empty;
             MinOccurrences = 0;
             _appliedPresetFilterIds = null;
+            _appliedPresetProviders = null;
             foreach (var toggle in Severities)
                 toggle.IsChecked = true;
         }
@@ -195,6 +225,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
             ProviderFilterText = snapshot.ProviderFilterText;
             MinOccurrences = snapshot.MinOccurrences;
             _appliedPresetFilterIds = null;
+            _appliedPresetProviders = null;
             for (var index = 0; index < Severities.Count && index < snapshot.Severities.Length; index++)
                 Severities[index].IsChecked = snapshot.Severities[index];
         }

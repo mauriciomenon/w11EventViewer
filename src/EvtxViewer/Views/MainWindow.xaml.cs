@@ -80,15 +80,24 @@ public partial class MainWindow : Window
 
     private void OnLogNodeSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is LogNode node && !node.IsGroup && !string.IsNullOrEmpty(node.ChannelName))
+        if (e.NewValue is not LogNode node)
+            return;
+
+        switch (node.Action)
         {
-            _vm.OpenChannelCommand.Execute(node);
+            case LogNodeAction.LoadChannel:
+                _vm.OpenChannelCommand.Execute(node);
+                break;
+            case LogNodeAction.ApplyAnalysisSelection:
+                _vm.ApplyAnalysisSelection(node);
+                break;
         }
     }
 
     private void OnLogNodeExpanded(object sender, RoutedEventArgs e)
     {
-        if (sender is TreeViewItem tvi && tvi.DataContext is LogNode { IsDynamic: true })
+        if (sender is TreeViewItem tvi && tvi.DataContext is LogNode
+            { SystemKey: "application-service-logs" })
         {
             _vm.LoadAppServiceLogs();
         }

@@ -216,9 +216,8 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     /// <summary>Carrega canais dinamicos em background (para "Logs de Aplicativos e Servicos").</summary>
     public void LoadAppServiceLogs()
     {
-        var appsNode = LogTree.FirstOrDefault(n => n.IsDynamic);
-        if (_disposed || appsNode is null || appsNode.Children.Count > 0
-            || !_channelsLoadTask.IsCompleted)
+        var appsNode = LogTree.FirstOrDefault(n => n.SystemKey == "application-service-logs");
+        if (_disposed || appsNode is null || !_channelsLoadTask.IsCompleted)
             return;
 
         _channelsLoadTask = TrackTask(LoadAppServiceLogsAsync(appsNode));
@@ -231,17 +230,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             var channels = await Task.Run(_reader.EnumerateChannels).ConfigureAwait(false);
             await InvokeOnUiAsync(() =>
             {
-                if (_disposed || appsNode.Children.Count > 0)
+                if (_disposed)
                     return;
 
-                var standard = new HashSet<string>
-                {
-                    "Application", "Security", "Setup", "System", "ForwardedEvents"
-                };
-                foreach (var channel in channels.Where(channel => !standard.Contains(channel))
-                                                .OrderBy(channel => channel, StringComparer.OrdinalIgnoreCase))
-                    appsNode.Children.Add(new LogNode(channel, channelName: channel));
-                appsNode.IsExpanded = false;
+                ReconcileAppServiceLogs(appsNode, channels);
                 OnPropertyChanged(nameof(LogTree));
                 Log($"Canais carregados: {appsNode.Children.Count} (em 'Logs de Aplicativos e Servicos')");
             }).ConfigureAwait(false);
@@ -253,6 +245,45 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
     }
 
+    private void ReconcileAppServiceLogs(LogNode appsNode, IEnumerable<string> channels)
+    {
+        var standard = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Application", "Security", "Setup", "System", "ForwardedEvents"
+        };
+        var existing = appsNode.Children.Where(node => node.SystemKey is not null)
+            .ToDictionary(node => node.SystemKey!, StringComparer.Ordinal);
+        var desired = channels.Where(channel => !standard.Contains(channel))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(channel => channel, StringComparer.OrdinalIgnoreCase)
+            .Select(channel => existing.GetValueOrDefault(AppServiceKey(channel))
+                ?? new LogNode(channel, channelName: channel, systemKey: AppServiceKey(channel)))
+            .ToArray();
+        var desiredNodes = desired.ToHashSet();
+
+        for (var index = appsNode.Children.Count - 1; index >= 0; index--)
+        {
+            if (!desiredNodes.Contains(appsNode.Children[index]))
+                appsNode.Children.RemoveAt(index);
+        }
+        for (var index = 0; index < desired.Length; index++)
+        {
+            var currentIndex = appsNode.Children.IndexOf(desired[index]);
+            if (currentIndex < 0)
+                appsNode.Children.Insert(index, desired[index]);
+            else if (currentIndex != index)
+                appsNode.Children.Move(currentIndex, index);
+        }
+
+        if (SelectedLog?.SystemKey is { } selectedKey
+            && selectedKey.StartsWith("application-service:", StringComparison.Ordinal)
+            && !desired.Any(node => node.SystemKey == selectedKey))
+            SelectedLog = null;
+    }
+
+    private static string AppServiceKey(string channel) =>
+        "application-service:" + channel.ToUpperInvariant();
+
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
     private void StartLoad(
         Func<CancellationToken, IEnumerable<EventRecord>> producer,
@@ -263,7 +294,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         ThrowIfDisposed();
         if (!string.IsNullOrWhiteSpace(request.FilterIds))
             Log("Filtro personalizado aplicado: " + request.FilterIds);
-        Filters.ApplyPreset(request.FilterIds);
+        Filters.ApplyPreset(request.FilterIds, request.ProviderAliases);
 
         var previousTask = _activeLoadTask;
         _exportCoordinator.Supersede();
@@ -467,7 +498,9 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
     private void OpenChannelNode(object? param)
     {
-        if (param is not LogNode node || string.IsNullOrEmpty(node.ChannelName)) return;
+        if (param is not LogNode { Action: LogNodeAction.LoadChannel } node
+            || string.IsNullOrEmpty(node.ChannelName))
+            return;
         var channel = node.ChannelName!;
 
         Log($"Lendo channel ao vivo: {channel}" +
@@ -476,6 +509,40 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             Log("Desc: " + node.Description);
         StartLoad(token => _reader.ReadChannel(channel, token), channel,
             new LoadRequest { Kind = LoadKind.Channel, Source = channel, FilterIds = node.FilterIds });
+    }
+
+    internal void ApplyAnalysisSelection(LogNode node)
+    {
+        if (node.Action != LogNodeAction.ApplyAnalysisSelection || node.Preset is not { } preset)
+            return;
+
+        var channels = preset.Rules.Select(rule => rule.ChannelName)
+            .Where(channel => !string.IsNullOrWhiteSpace(channel))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (channels.Length != 1)
+        {
+            Log("Selecao de analise exige um unico channel.");
+            return;
+        }
+
+        var providers = preset.Rules.SelectMany(rule => rule.ProviderAliases)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var filterIds = preset.Rules.SelectMany(rule => rule.EventIds)
+            .Distinct()
+            .Order()
+            .Select(id => id.ToString())
+            .ToArray();
+        Filters.ApplyAnalysisSelection(preset);
+        StartLoad(token => _reader.ReadChannel(channels[0], token), channels[0],
+            new LoadRequest
+            {
+                Kind = LoadKind.Channel,
+                Source = channels[0],
+                FilterIds = filterIds.Length == 0 ? null : string.Join(',', filterIds),
+                ProviderAliases = providers
+            });
     }
 
     /// <summary>Carrega o log System da maquina local (botao "Maquina local").</summary>
