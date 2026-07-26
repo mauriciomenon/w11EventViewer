@@ -59,9 +59,12 @@ public static class ExportService
         JsonSerializer.Serialize(stream, events, JsonOpts);
     }
 
-    /// <summary>Escape RFC4180: envolve em aspas se tem virgula, aspas ou newline; dobra aspas.</summary>
+    /// <summary>Neutraliza formulas e aplica escape RFC4180.</summary>
     public static string EscapeCsvField(string field)
     {
+        if (field.Length > 0 && field[0] is '=' or '+' or '-' or '@')
+            field = "'" + field;
+
         if (field.IndexOfAny([',', '"', '\r', '\n']) < 0)
             return field;
         return "\"" + field.Replace("\"", "\"\"") + "\"";

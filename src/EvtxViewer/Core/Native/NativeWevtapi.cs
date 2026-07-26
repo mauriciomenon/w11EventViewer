@@ -37,6 +37,7 @@ internal static class NativeWevtapi
 
     public const uint ErrorInsufficientBuffer = 122;
     public const uint ErrorNoMoreItems = 259;
+    public const uint ErrorTimeout = 1460;
     public const uint ErrorInvalidParameter = 87;
     public const uint ErrorEvtFilterPredicateTooDeep = 15032;
     public const uint ErrorEvtQueryResultPosition = 15027;

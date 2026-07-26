@@ -18,7 +18,7 @@ namespace EvtxViewer.ViewModels;
 /// Orquestra carga, filtros, sorting, selecao, export e log de erros.
 /// Thread-safe: toda mutacao de ObservableCollection vai para o Dispatcher.
 /// </summary>
-public sealed class MainViewModel : ViewModelBase
+public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 {
     /// <summary>
     /// Disparado quando uma carga falha por acesso negado (canal protegido, ex: Security).
@@ -27,19 +27,30 @@ public sealed class MainViewModel : ViewModelBase
     public event Action<string>? AdminElevationRequested;
 
     private readonly EvtxReader _reader = new();
-    private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _queryCts;
+    private CancellationTokenSource? _exportCts;
+    private Task _activeLoadTask = Task.CompletedTask;
+    private Task _activeQueryTask = Task.CompletedTask;
+    private Task _activeExportTask = Task.CompletedTask;
+    private Task _channelsLoadTask = Task.CompletedTask;
+    private readonly object _tasksSync = new();
+    private readonly object _operationSync = new();
+    private readonly object _disposeSync = new();
+    private readonly HashSet<Task> _inFlightTasks = [];
+    private Task? _disposeTask;
+    private long _loadGeneration;
+    private long _queryGeneration;
+    private long _exportGeneration;
+    private bool _queryInProgress;
+    private bool _isExporting;
+    private bool _disposed;
+    private bool _updatingFilters;
     private readonly DispatcherTimer _searchDebounce = new()
     {
         Interval = TimeSpan.FromMilliseconds(300),
         IsEnabled = false
     };
-    private readonly DispatcherTimer _idsDebounce = new()
-    {
-        Interval = TimeSpan.FromMilliseconds(400),
-        IsEnabled = false
-    };
-    private CancellationTokenSource? _idsCts;
-    private readonly TaskScheduler _uiScheduler = TaskScheduler.FromCurrentSynchronizationContext();
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
 
@@ -59,7 +70,10 @@ public sealed class MainViewModel : ViewModelBase
             if (key?.GetValue("MachineGuid") is string g && !string.IsNullOrWhiteSpace(g))
                 return SanitizeFileName(g);
         }
-        catch { /* fallback abaixo */ }
+        catch (Exception ex)
+        {
+            Trace.WriteLine("Falha ao ler MachineGuid: " + ex.Message);
+        }
         return "unknown";
     }
 
@@ -71,19 +85,21 @@ public sealed class MainViewModel : ViewModelBase
         return sb.ToString();
     }
 
-    /// <summary>Chave da carga atual (ex: "file:C:\\x.evtx" ou "channel:System").</summary>
-    private string _currentLoadKey = "";
-    /// <summary>Quantos itens do cache ja foram promovidos para Events.</summary>
-    private int _cacheShown;
-    /// <summary>Ultimo id lido do cache (keyset pagination - custo O(1) por pagina).</summary>
-    private long _lastCacheId;
+    private CacheLoad? _currentCacheLoad;
+    private bool _currentLoadComplete;
+    private string? _appliedPresetFilterIds;
+    private int _bufferedCount;
+    private int _matchedCount;
+    private bool _hasMoreToLoad;
+    private EventPageCursor? _pageCursor;
+    private EventSort _sort = new();
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
 
     /// <summary>Total de eventos carregados no cache para a carga atual.</summary>
-    public int BufferedCount => string.IsNullOrEmpty(_currentLoadKey) ? 0 : _cache.Count(_currentLoadKey);
+    public int BufferedCount => _bufferedCount;
     /// <summary>True quando ainda ha eventos no cache nao promovidos para a grid.</summary>
-    public bool HasMoreToLoad => _cacheShown < BufferedCount;
+    public bool HasMoreToLoad => _hasMoreToLoad;
 
     private EventRecord? _selectedEvent;
     private string _searchText = string.Empty;
@@ -113,17 +129,17 @@ public sealed class MainViewModel : ViewModelBase
     public string SearchText
     {
         get => _searchText;
-        set { if (!Set(ref _searchText, value)) return; if (_autoApplyFilter) _searchDebounce.IsEnabled = true; }
+        set { if (Set(ref _searchText, value)) ScheduleFilterRefresh(); }
     }
     public string ExcludeText
     {
         get => _excludeText;
-        set { if (!Set(ref _excludeText, value)) return; if (_autoApplyFilter) _searchDebounce.IsEnabled = true; }
+        set { if (Set(ref _excludeText, value)) ScheduleFilterRefresh(); }
     }
-    public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
-    public string ExcludeIdFilterText { get => _excludeIdFilterText; set { if (Set(ref _excludeIdFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
-    public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value) && _autoApplyFilter) RefreshFilter(); } }
-    public int MinOccurrences { get => _minOccurrences; set { if (Set(ref _minOccurrences, value) && _autoApplyFilter) RefreshFilter(); } }
+    public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value)) ScheduleFilterRefresh(); } }
+    public string ExcludeIdFilterText { get => _excludeIdFilterText; set { if (Set(ref _excludeIdFilterText, value)) ScheduleFilterRefresh(); } }
+    public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value)) ScheduleFilterRefresh(); } }
+    public int MinOccurrences { get => _minOccurrences; set { if (Set(ref _minOccurrences, value)) ScheduleFilterRefresh(); } }
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
@@ -166,10 +182,8 @@ public sealed class MainViewModel : ViewModelBase
     public MainViewModel()
     {
         EventsView = CollectionViewSource.GetDefaultView(Events);
-        EventsView.Filter = FilterPredicate;
 
         _searchDebounce.Tick += (_, _) => { _searchDebounce.IsEnabled = false; RefreshFilter(); };
-        _idsDebounce.Tick += (_, _) => { _idsDebounce.IsEnabled = false; UpdateVisibleEventIdsAsync(); };
 
         var asm = Assembly.GetExecutingAssembly();
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
@@ -181,11 +195,11 @@ public sealed class MainViewModel : ViewModelBase
 
         SeverityToggles =
         [
-            new(EventSeverity.Critical,   true,  _ => { _criticalChecked = _; if (_autoApplyFilter) RefreshFilter(); }),
-            new(EventSeverity.Error,      true,  _ => { _errorChecked   = _; if (_autoApplyFilter) RefreshFilter(); }),
-            new(EventSeverity.Warning,    true,  _ => { _warningChecked = _; if (_autoApplyFilter) RefreshFilter(); }),
-            new(EventSeverity.Information,true,  _ => { _infoChecked    = _; if (_autoApplyFilter) RefreshFilter(); }),
-            new(EventSeverity.Verbose,    true,  _ => { _verboseChecked = _; if (_autoApplyFilter) RefreshFilter(); }),
+            new(EventSeverity.Critical,   true,  _ => { _criticalChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
+            new(EventSeverity.Error,      true,  _ => { _errorChecked   = _; if (ShouldAutoApply()) RefreshFilter(); }),
+            new(EventSeverity.Warning,    true,  _ => { _warningChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
+            new(EventSeverity.Information,true,  _ => { _infoChecked    = _; if (ShouldAutoApply()) RefreshFilter(); }),
+            new(EventSeverity.Verbose,    true,  _ => { _verboseChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
         ];
 
         OpenCommand = new RelayCommand(_ => OpenFile());
@@ -196,11 +210,13 @@ public sealed class MainViewModel : ViewModelBase
         ClearFilterCommand = new RelayCommand(_ => ClearFilter());
         UndoFilterCommand = new RelayCommand(_ => UndoFilter(), _ => _undoSnapshot != null);
         FilterByIdCommand = new RelayCommand(p => FilterById(p));
-        ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => Events.Count > 0);
-        ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => Events.Count > 0);
-        ExportXmlCommand = new RelayCommand(_ => Export(".xml"), _ => Events.Count > 0);
-        ExportIdsCommand = new RelayCommand(_ => ExportIds(), _ => Events.Count > 0);
-        CancelLoadCommand = new RelayCommand(_ => _cts?.Cancel(), _ => IsLoading);
+        ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => CanExport());
+        ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => CanExport());
+        ExportXmlCommand = new RelayCommand(_ => Export(".xml"), _ => CanExport());
+        ExportIdsCommand = new RelayCommand(_ => ExportIds(), _ => CanExport());
+        CancelLoadCommand = new RelayCommand(
+            _ => CancelCurrentOperation(),
+            _ => IsLoading || _isExporting);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
 
@@ -208,415 +224,335 @@ public sealed class MainViewModel : ViewModelBase
         // Pre-carrega os channels de aplicativos/servicos em background (nao trava o startup,
         // elimina o caminho faulted do expandir do no).
         LoadAppServiceLogs();
-        // Pre-carrega o log System da maquina local para mostrar algo na tela assim que
-        // o usuario abre o app (nao precisa clicar). Carga incremental ja mostra dados.
-        LoadLocalMachine();
-        // Warm-up em background: pre-aquece outros logs comuns (Application, Security, Setup)
-        // no cache SQLite. Assim, ao clicar neles depois, a primeira pagina aparece imediata.
-        WarmUpLocalLogs();
-        // Restaura o ultimo log selecionado (ex: apos reiniciar como admin volta pro mesmo).
-        RestoreLastLog();
+        // Restaura o ultimo log. Quando nao ha estado salvo, abre System uma unica vez.
+        if (!RestoreLastLog())
+            LoadLocalMachine();
     }
 
     /// <summary>Restaura o ultimo log carregado salvo no SQLite (meta:last_load).</summary>
-    private void RestoreLastLog()
+    private bool RestoreLastLog()
     {
         var saved = _cache.GetMeta("last_load");
-        if (string.IsNullOrEmpty(saved)) return;
+        if (string.IsNullOrEmpty(saved)) return false;
         var parts = saved.Split('|', 2);
-        if (parts.Length != 2) return;
-        if (!Enum.TryParse<LoadKind>(parts[0], out var kind)) return;
+        if (parts.Length != 2) return false;
+        if (!Enum.TryParse<LoadKind>(parts[0], out var kind)) return false;
         var source = parts[1];
-        // So restaura channels (arquivos podem ter sumido). O System ja foi carregado acima;
-        // para outro channel dispara via cache-hit (instantaneo se warm-up ja gravou).
-        if (kind == LoadKind.Channel && source != "System")
+        if (kind == LoadKind.Channel)
         {
             Log($"Restaurando ultimo log: {source}");
-            StartLoad(() => _reader.ReadChannel(source, _cts!.Token), source,
+            StartLoad(token => _reader.ReadChannel(source, token), source,
                 new LoadRequest { Kind = LoadKind.Channel, Source = source });
+            return true;
         }
-    }
-
-    /// <summary>
-    /// Pre-aquece logs comuns da maquina local em background (nao interfere na UI).
-    /// Cada log e gravado no cache com sua propria chave; ao selecionar o log depois,
-    /// StartLoad detecta cache-hit e mostra dados instantaneamente.
-    /// </summary>
-    private void WarmUpLocalLogs()
-    {
-        foreach (var channel in new[] { "Application", "Security", "Setup" })
+        if (kind == LoadKind.File && File.Exists(source))
         {
-            var key = $"{LoadKind.Channel}:{channel}";
-            var ch = channel;
-            Task.Run(() =>
-            {
-                try
-                {
-                    var batch = new List<EventRecord>(2000);
-                    foreach (var rec in _reader.ReadChannel(ch, CancellationToken.None))
-                    {
-                        batch.Add(rec);
-                        if (batch.Count >= 2000)
-                        {
-                            var snap = batch; batch = new(2000);
-                            _cache.InsertBatch(key, snap);
-                        }
-                    }
-                    if (batch.Count > 0) _cache.InsertBatch(key, batch);
-                    Log($"Warm-up pronto: {ch} ({_cache.Count(key)} eventos no cache)");
-                }
-                catch (EvtxReadException ex)
-                {
-                    // Acesso negado (ex: Security sem admin) e esperado - loga como info, nao erro.
-                    Log($"Warm-up {ch} indisponivel: {ex.Message} (requer admin?)");
-                }
-                catch (Exception ex)
-                {
-                    Log($"Warm-up {ch} falhou: {ex.Message}");
-                }
-            });
+            Log($"Restaurando ultimo arquivo: {source}");
+            StartLoad(token => _reader.Read(source, token), Path.GetFileName(source),
+                new LoadRequest { Kind = LoadKind.File, Source = source });
+            return true;
         }
+        return false;
     }
 
     // ---- Log de erros ----
     public void Log(string msg)
     {
+        if (_disposed)
+            return;
         System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
+            if (_disposed)
+                return;
             var stamp = DateTime.Now.ToString("HH:mm:ss");
             LogMessages.Insert(0, $"[{stamp}] {msg}");
             if (LogMessages.Count > 500) LogMessages.RemoveAt(LogMessages.Count - 1);
         });
     }
 
-    // ---- Arvore de logs (estilo eventvwr) ----
     private void BuildLogTree()
     {
-        // Helper: cria um grupo de log e marca como expandido por padrao (mostra filhos).
-        static LogNode Group(string name, bool isDynamic = false) =>
-            new(name, isGroup: true, isDynamic: isDynamic) { IsExpanded = true };
         LogTree.Clear();
-
-        // 1. Logs do Windows (channels classicos)
-        var winLogs = Group("Logs do Windows");
-        winLogs.Children.Add(new LogNode("Aplicativo", channelName: "Application"));
-        winLogs.Children.Add(new LogNode("Seguranca", channelName: "Security"));
-        winLogs.Children.Add(new LogNode("Instalacao", channelName: "Setup"));
-        winLogs.Children.Add(new LogNode("Sistema", channelName: "System"));
-        winLogs.Children.Add(new LogNode("Eventos Encaminhados", channelName: "ForwardedEvents"));
-        LogTree.Add(winLogs);
-
-        // 2. Filtros personalizados de seguranca (Security) com nomes descritivos
-        var security = Group("Filtros de Seguranca");
-        security.Children.Add(new LogNode("Logons e autenticacoes",
-            channelName: "Security", filterIds: "4624,4625,4634,4647,4648,4672,4778,4779",
-            description: "Sucesso/falha de logon, logoff, logon remoto (RDP), logon com privilegios especiais."));
-        security.Children.Add(new LogNode("Mudancas de permissao de usuarios e grupos",
-            channelName: "Security", filterIds: "4670,4715,4716,4720,4722,4724,4726,4728,4730,4732,4734,4738,4740,4767,4780,4794",
-            description: "Permissoes alteradas, contas criadas/habilitadas/desativadas/excluidas, mudancas em grupos."));
-        security.Children.Add(new LogNode("Criacao e termino de processos",
-            channelName: "Security", filterIds: "4688,4689",
-            description: "Auditoria de processo iniciado e finalizado (requer audit policy de Process Creation)."));
-        security.Children.Add(new LogNode("Acesso a arquivos e pastas",
-            channelName: "Security", filterIds: "4656,4658,4660,4663",
-            description: "Tentativas de abrir/ler/gravar/excluir objetos (requer SACL configurada no objeto)."));
-        security.Children.Add(new LogNode("Compartilhamento de rede",
-            channelName: "Security", filterIds: "5140,5142,5143,5144,5145",
-            description: "Criacao/alteracao/exclusao de compartilhamentos e acessos a arquivos via rede."));
-        security.Children.Add(new LogNode("Politicas e direitos de conta",
-            channelName: "Security", filterIds: "4703,4704,4713,4717,4718,4719,4826",
-            description: "Mudancas em direitos de usuario, politicas de auditoria e politica de seguranca."));
-        LogTree.Add(security);
-
-        // 3. Filtros personalizados de Sistema
-        var sysFilters = Group("Filtros de Sistema");
-        sysFilters.Children.Add(new LogNode("Falhas de servicos e drivers",
-            channelName: "System", filterIds: "7000,7001,7002,7009,7022,7023,7024,7026,7031,7034,7036,7041",
-            description: "Servicos que falharam ao iniciar, pararam inesperadamente ou travaram."));
-        sysFilters.Children.Add(new LogNode("Erros criticos de kernel",
-            channelName: "System", filterIds: "41,1001,6008",
-            description: "Reinicios inesperados (BugCheck), Kernel-Power, desligamentos sujos."));
-        sysFilters.Children.Add(new LogNode("Tempo de atividade do sistema",
-            channelName: "System", filterIds: "6005,6006,6008,6013",
-            description: "Eventos de inicio/fim de evento (log), estimativa de uptime."));
-        LogTree.Add(sysFilters);
-
-        // 4. Filtros de Hardware e Disco
-        var hw = Group("Filtros de Hardware e Disco");
-        hw.Children.Add(new LogNode("Erros de disco e bad blocks",
-            channelName: "System", filterIds: "7,11,9,15,51,52,153,129,1001",
-            description: "Erros de leitura/gravacao, bad blocks, timeouts de disco (disk, Ntfs, disk Controller)."));
-        hw.Children.Add(new LogNode("Eventos de Plug and Play",
-            channelName: "System", filterIds: "20001,20002,20003,20010,20011,20012,20013,20014,20015",
-            description: "Deteccao/instalacao/remocao de dispositivos PnP."));
-        LogTree.Add(hw);
-
-        // 5. Filtros de Energia e Bateria
-        var power = Group("Filtros de Energia");
-        power.Children.Add(new LogNode("Reinicios e quedas de energia",
-            channelName: "System", filterIds: "41,6008,1001",
-            description: "Kernel-Power 41 (reinicio inesperado), BugCheck, desligamento sujo."));
-        power.Children.Add(new LogNode("Suspensao, hibernacao e bateria",
-            channelName: "System", filterIds: "42,107,109,131,506,507",
-            description: "Entrada/saida de suspensao, hibernacao, eventos de bateria."));
-        LogTree.Add(power);
-
-        // 6. Filtros de Rede e Conectividade
-        var net = Group("Filtros de Rede");
-        net.Children.Add(new LogNode("Wi-Fi e adaptadores sem fio",
-            channelName: "System", filterIds: "4000,4001,4002,4200,4201,4202,4203",
-            description: "Conexao/desconexao de WLAN, troca de rede, quedas de Wi-Fi."));
-        net.Children.Add(new LogNode("DHCP e configuracao de IP",
-            channelName: "System", filterIds: "1001,1002,1003,1010,1014,50104",
-            description: "Obtencao/renovacao/erro de DHCP, conflitos de IP, falhas DNS (1014)."));
-        net.Children.Add(new LogNode("Time (NTP) e sincronizacao de relogio",
-            channelName: "System", filterIds: "142,143,144,145,146,52,53",
-            description: "Sincronizacao com servidor de hora, mudancas de horario/verao."));
-        LogTree.Add(net);
-
-        // 7. Filtros de Windows Update e Instalacoes
-        var upd = Group("Filtros de Windows Update");
-        upd.Children.Add(new LogNode("Busca e download de atualizacoes",
-            channelName: "Setup", filterIds: "1,2,3",
-            description: "Inicio/fim de busca e download de pacotes do Windows Update (canal Setup)."));
-        upd.Children.Add(new LogNode("Falhas de instalacao",
-            channelName: "Setup", filterIds: "3,4,5,7",
-            description: "Atualizacoes que falharam ao instalar ou exigiram reboot."));
-        LogTree.Add(upd);
-
-        // 8. Filtros de Aplicativo (crashes)
-        var appCrash = Group("Filtros de Aplicativo");
-        appCrash.Children.Add(new LogNode("Travamentos e excecoes (.NET, etc)",
-            channelName: "Application", filterIds: "1000,1001,1002,1023,1026",
-            description: "Aplicativos que pararam de funcionar, CLR exceptions, AppCrash."));
-        appCrash.Children.Add(new LogNode("Erros comuns de servicos de app",
-            channelName: "Application", filterIds: "3000,3001,3002,3003,3004,3005,3333,3334",
-            description: "Erros genericos reportados por aplicativos no log Application."));
-        LogTree.Add(appCrash);
-
-        // 9. Filtros de Instalacao/Desinstalacao de Software
-        var sw = Group("Filtros de Software e Instalacao");
-        sw.Children.Add(new LogNode("Instalacao e remocao de pacotes MSI",
-            channelName: "Application", filterIds: "1033,1034,11707,11708,11724,11725,11729,11730",
-            description: "MsiInstaller: instalacoes/remocoes concluidas ou falhas de pacotes MSI."));
-        sw.Children.Add(new LogNode("Tarefas agendadas (Task Scheduler)",
-            channelName: "System", filterIds: "100,102,103,107,108,129,130,200,201,202,329",
-            description: "Tarefas agendadas iniciadas/concluidas/falhadas pelo agendador de tarefas."));
-        LogTree.Add(sw);
-
-        // 10. Filtros de Seguranca do Windows (Defender)
-        var def = Group("Filtros de Seguranca Windows Defender");
-        def.Children.Add(new LogNode("Deteccao de ameacas e malware",
-            channelName: "Application", filterIds: "1116,1117,1118,1119,1150,1151,2000,2001",
-            description: "Microsoft-Windows-Windows Defender: malware detectado, removido, alteracoes de estado."));
-        def.Children.Add(new LogNode("Atualizacoes de assinatura",
-            channelName: "Application", filterIds: "2000,2001,2002,2003,2004,2005",
-            description: "Sucesso/falha de atualizacao das assinaturas de virus do Defender."));
-        LogTree.Add(def);
-
-        // 11. Filtros de Politicas de Grupo (GPO)
-        var gpo = Group("Filtros de Politicas de Grupo");
-        gpo.Children.Add(new LogNode("Aplicacao de politicas (GPO)",
-            channelName: "System", filterIds: "1500,1501,1502,1503,4112,5312,5313,7016",
-            description: "Sucesso/falha no processamento de GPOs de computador e usuario (Group Policy)."));
-        gpo.Children.Add(new LogNode("Mapeamento de unidades e scripts de logon",
-            channelName: "System", filterIds: "8192,8193,8194,4099,4112",
-            description: "Scripts de logon, mapeamentos de rede aplicados via GPO."));
-        LogTree.Add(gpo);
-
-        // 12. Filtros de Recursos e Desempenho
-        var perf = Group("Filtros de Desempenho e Recursos");
-        perf.Children.Add(new LogNode("Esgotamento de memoria (Resource Exhaustion)",
-            channelName: "System", filterIds: "2004,2005,2000,2001,2002,2003",
-            description: "Diagnosis-Performance: memoria quase esgotada, commit limit atingido."));
-        perf.Children.Add(new LogNode("Lentidao de inicializacao e desligamento",
-            channelName: "System", filterIds: "100,101,102,103,109,200,201,202",
-            description: "Eventos de boot/shutdown lentos (Diagnosis-Performance / Kernel-Boot)."));
-        LogTree.Add(perf);
-
-        // 13. Filtros de Servicos e Drivers (detalhado)
-        var svc = Group("Filtros de Servicos e Drivers");
-        svc.Children.Add(new LogNode("Servicos parados/crash",
-            channelName: "System", filterIds: "7031,7032,7034,7036,7040,7041,7045",
-            description: "Service Control Manager: servicos que pararam, travaram, foram alterados ou novos."));
-        svc.Children.Add(new LogNode("Falhas de driver e PnP",
-            channelName: "System", filterIds: "7000,7001,7002,7009,7022,7023,7024,7026,20001,20002",
-            description: "Servicos/drivers que falharam ao iniciar, eventos de Plug and Play."));
-        LogTree.Add(svc);
-
-        // 14. Filtros de Ativacao do Windows e Licenca
-        var lic = Group("Filtros de Ativacao e Licenca");
-        lic.Children.Add(new LogNode("Estado de ativacao do Windows",
-            channelName: "Application", filterIds: "8192,8193,8194,8195,8196,8197,8198,8199",
-            description: "LicenseActivation/Spp: ativacao, KMS, status de licenca do Windows/Office."));
-        LogTree.Add(lic);
-
-        // 9. Logs de Aplicativos e Servicos (dinamico, carrega ao expandir; inicia recolhido)
-        var apps = new LogNode("Logs de Aplicativos e Servicos", isGroup: true, isDynamic: true) { IsExpanded = false };
-        LogTree.Add(apps);
+        foreach (var root in LogTreeFactory.Create())
+            LogTree.Add(root);
     }
 
     /// <summary>Carrega canais dinamicos em background (para "Logs de Aplicativos e Servicos").</summary>
     public void LoadAppServiceLogs()
     {
         var appsNode = LogTree.FirstOrDefault(n => n.IsDynamic);
-        if (appsNode == null || appsNode.Children.Count > 0) return;
+        if (_disposed || appsNode is null || appsNode.Children.Count > 0
+            || !_channelsLoadTask.IsCompleted)
+            return;
 
-        Task<IReadOnlyList<string>> LoadTask()
+        _channelsLoadTask = TrackTask(LoadAppServiceLogsAsync(appsNode));
+    }
+
+    private async Task LoadAppServiceLogsAsync(LogNode appsNode)
+    {
+        try
         {
-            return Task.Run<IReadOnlyList<string>>(() =>
+            var channels = await Task.Run(_reader.EnumerateChannels).ConfigureAwait(false);
+            await InvokeOnUiAsync(() =>
             {
-                try { return _reader.EnumerateChannels(); }
-                catch (Exception ex) { Log("ERRO EnumerateChannels (thread): " + ex.ToString()); return Array.Empty<string>(); }
-            });
+                if (_disposed || appsNode.Children.Count > 0)
+                    return;
+
+                var standard = new HashSet<string>
+                {
+                    "Application", "Security", "Setup", "System", "ForwardedEvents"
+                };
+                foreach (var channel in channels.Where(channel => !standard.Contains(channel))
+                                                .OrderBy(channel => channel, StringComparer.OrdinalIgnoreCase))
+                    appsNode.Children.Add(new LogNode(channel, channelName: channel));
+                appsNode.IsExpanded = false;
+                OnPropertyChanged(nameof(LogTree));
+                Log($"Canais carregados: {appsNode.Children.Count} (em 'Logs de Aplicativos e Servicos')");
+            }).ConfigureAwait(false);
         }
-
-        LoadTask().ContinueWith(t =>
+        catch (Exception ex)
         {
-            if (t.IsFaulted)
-            {
-                Log("ERRO EnumerateChannels: " + (t.Exception?.ToString() ?? "?"));
-                return;
-            }
-            if (t.IsCanceled) return;
-            var channels = t.Result;
-            if (channels == null || channels.Count == 0) return;
-            var padrao = new HashSet<string> { "Application", "Security", "Setup", "System", "ForwardedEvents" };
-            foreach (var c in channels.Where(c => !padrao.Contains(c))
-                                      .OrderBy(c => c, StringComparer.OrdinalIgnoreCase))
-                appsNode.Children.Add(new LogNode(c, channelName: c));
-            appsNode.IsExpanded = false; // carregado mas nao expandido automaticamente
-            OnPropertyChanged(nameof(LogTree));
-            Log($"Canais carregados: {appsNode.Children.Count} (em 'Logs de Aplicativos e Servicos')");
-        }, _uiScheduler);
+            await InvokeOnUiAsync(() => Log("ERRO EnumerateChannels: " + ex))
+                .ConfigureAwait(false);
+        }
     }
 
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
-    private void StartLoad(Func<IEnumerable<EventRecord>> producer, string label, LoadRequest? request = null, bool forceReload = false)
+    private void StartLoad(
+        Func<CancellationToken, IEnumerable<EventRecord>> producer,
+        string label,
+        LoadRequest request,
+        bool forceReload = false)
     {
-        _cts?.Cancel();
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        _lastLoad = request;
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        ThrowIfDisposed();
+        ApplyPresetFilter(request.FilterIds);
 
-        // Chave de carga: usa request.Kind+Source se houver, senao label.
-        var loadKey = request != null ? $"{request.Kind}:{request.Source}" : $"adhoc:{label}";
-        // Persiste o ultimo log (para restaurar apos reiniciar como admin).
-        if (request != null) _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
+        var previousTask = _activeLoadTask;
+        ++_exportGeneration;
+        _isExporting = false;
 
-        // Cache-hit: se ja temos eventos gravados para esta chave e nao e recarga
-        // explicita (Atualizar), mostra a primeira pagina instantaneamente sem releitura.
-        int cached = _cache.Count(loadKey);
-        if (cached > 0 && !forceReload)
+        var cts = new CancellationTokenSource();
+        lock (_operationSync)
         {
-            _currentLoadKey = loadKey;
-            _cacheShown = 0;
-            _lastCacheId = 0;
-            Events.Clear();
-            PromotePage();
-            StatusText = $"{Events.Count:N0} eventos (cache).";
-            Log($"Cache-hit {loadKey}: {cached} eventos. Sem releitura.");
-            OnPropertyChanged(nameof(BufferedCount));
-            OnPropertyChanged(nameof(HasMoreToLoad));
-            IsLoading = false;
-            return;
+            _loadCts?.Cancel();
+            _queryCts?.Cancel();
+            _exportCts?.Cancel();
+            _loadCts = cts;
         }
-
-        _currentLoadKey = loadKey;
-        _cache.ClearLoad(loadKey);
-        _cacheShown = 0;
-        _lastCacheId = 0;
-        Events.Clear();
+        var generation = ++_loadGeneration;
+        ++_queryGeneration;
+        _lastLoad = request;
+        _currentCacheLoad = null;
+        _currentLoadComplete = false;
+        ClearLoadedState();
         IsLoading = true;
         Progress = 0;
         StatusText = $"Carregando: {label}...";
-        Log($"Iniciando carga: {label}");
+        CommandManager.InvalidateRequerySuggested();
 
-        Task.Run(() =>
+        var loadKey = $"{request.Kind}:{request.Source}";
+        var sourceVersion = GetSourceVersion(request);
+        _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
+
+        // Arquivos sao imutaveis para uma versao de tamanho/data. Canais ao vivo sempre recarregam.
+        if (request.Kind == LoadKind.File && !forceReload)
         {
-            int count = 0;
-            var batch = new List<EventRecord>(2000);
-            foreach (var rec in producer())
+            var cachedLoad = _cache.TryGetCompletedLoad(loadKey, sourceVersion);
+            if (cachedLoad is not null)
             {
-                token.ThrowIfCancellationRequested();
-                batch.Add(rec);
-                count++;
-                if (batch.Count >= 2000)
+                lock (_operationSync)
                 {
-                    var snap = batch; batch = new(2000);
-                    _cache.InsertBatch(loadKey, snap);
-                    var c = count;
-                    dispatcher?.BeginInvoke(() =>
-                    {
-                        if (HasMoreToLoad) PromotePage();
-                        Progress = c;
-                        StatusText = $"Carregando... {c:N0} lidos, {Events.Count:N0} exibindo";
-                    });
+                    if (ReferenceEquals(_loadCts, cts))
+                        _loadCts = null;
+                    cts.Dispose();
                 }
-            }
-            if (batch.Count > 0)
-                _cache.InsertBatch(loadKey, batch);
-            return count;
-        }, token).ContinueWith(t =>
-        {
-            IsLoading = false;
-            if (t.IsCanceled) { StatusText = $"Cancelado. {BufferedCount:N0} lidos."; Log("Carga cancelada."); return; }
-            if (t.IsFaulted)
-            {
-                var ex = t.Exception?.InnerException ?? t.Exception;
-                // EvtxReadException (ex: acesso negado ao Security sem admin): mensagem
-                // curta e amigavel, sem poluir o log com stack trace.
-                if (ex is EvtxReadException ere)
-                {
-                    StatusText = "Indisponivel: " + ere.Message;
-                    bool acessoNegado = ere.Message.Contains("acesso negado", StringComparison.OrdinalIgnoreCase)
-                                     || ere.Message.Contains("access denied", StringComparison.OrdinalIgnoreCase);
-                    if (acessoNegado)
-                    {
-                        Log("Carga exige administrador: " + label);
-                        AdminElevationRequested?.Invoke(label);
-                    }
-                    else
-                    {
-                        Log("Carga indisponivel: " + ere.Message + " (tente executar como administrador)");
-                    }
-                }
-                else
-                {
-                    StatusText = "Erro: " + (ex?.Message ?? "?");
-                    Log("ERRO carga: " + (ex?.ToString() ?? "?"));
-                }
+                _currentCacheLoad = cachedLoad;
+                _currentLoadComplete = true;
+                IsLoading = false;
+                Log($"Cache-hit {loadKey}. Sem releitura.");
+                RefreshFilter();
+                CommandManager.InvalidateRequerySuggested();
                 return;
             }
-            Log($"Carga OK: {BufferedCount} eventos no cache.");
+        }
 
-            // Aplica filtro personalizado de IDs (se a carga veio de um no de filtro).
-            if (!string.IsNullOrEmpty(_pendingFilterIds))
-            {
-                IdFilterText = _pendingFilterIds!;
-                Log("Filtro personalizado aplicado: " + _pendingFilterIds);
-                if (!string.IsNullOrEmpty(_pendingDescription))
-                    Log("Desc: " + _pendingDescription);
-            }
-            // Promove primeira pagina (~3 telas) para a grid. Resto carrega ao rolar.
-            PromotePage();
-        }, _uiScheduler);
+        Log($"Iniciando carga: {label}");
+        _activeLoadTask = TrackTask(RunLoadAsync(
+            producer, label, loadKey, sourceVersion, generation, cts, previousTask));
     }
 
-    /// <summary>Promove a proxima pagina do cache SQLite para Events (lazy loading keyset).</summary>
+    private async Task RunLoadAsync(
+        Func<CancellationToken, IEnumerable<EventRecord>> producer,
+        string label,
+        string loadKey,
+        string sourceVersion,
+        long generation,
+        CancellationTokenSource cts,
+        Task previousTask)
+    {
+        CacheLoad? load = null;
+        var token = cts.Token;
+        try
+        {
+            try
+            {
+                await previousTask.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("Carga anterior terminou com erro: " + ex.Message);
+            }
+
+            token.ThrowIfCancellationRequested();
+            load = _cache.BeginLoad(loadKey, sourceVersion);
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentLoad(generation, cts))
+                    _currentCacheLoad = load;
+            }).ConfigureAwait(false);
+
+            var count = 0;
+            var batch = new List<EventRecord>(1000);
+            foreach (var record in producer(token))
+            {
+                token.ThrowIfCancellationRequested();
+                batch.Add(record);
+                count++;
+                if (batch.Count < 1000)
+                    continue;
+
+                _cache.InsertBatch(load, batch, token);
+                batch.Clear();
+                await ReportLoadProgressAsync(generation, cts, count).ConfigureAwait(false);
+            }
+
+            if (batch.Count > 0)
+                _cache.InsertBatch(load, batch, token);
+            token.ThrowIfCancellationRequested();
+            _cache.CompleteLoad(load);
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentLoad(generation, cts))
+                    return;
+
+                _currentCacheLoad = load;
+                _currentLoadComplete = true;
+                IsLoading = false;
+                Progress = count;
+                SetBufferedCount(count);
+                Log($"Carga OK: {count} eventos no cache.");
+                RefreshFilter();
+                CommandManager.InvalidateRequerySuggested();
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_operationSync)
+                _queryCts?.Cancel();
+            if (load is not null)
+                TryAbortLoad(load);
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentLoad(generation, cts))
+                    return;
+                _currentCacheLoad = null;
+                _currentLoadComplete = false;
+                IsLoading = false;
+                ClearLoadedState();
+                StatusText = "Carga cancelada.";
+                Log("Carga cancelada.");
+                CommandManager.InvalidateRequerySuggested();
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            lock (_operationSync)
+                _queryCts?.Cancel();
+            if (load is not null)
+                TryAbortLoad(load);
+            await InvokeOnUiAsync(() => HandleLoadFailure(ex, label, generation, cts))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_operationSync)
+            {
+                if (ReferenceEquals(_loadCts, cts))
+                    _loadCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private async Task ReportLoadProgressAsync(
+        long generation,
+        CancellationTokenSource cts,
+        int count)
+    {
+        await InvokeOnUiAsync(() =>
+        {
+            if (!IsCurrentLoad(generation, cts))
+                return;
+
+            Progress = count;
+            SetBufferedCount(count);
+            StatusText = $"Carregando... {count:N0} lidos";
+            if (Events.Count == 0 && !_queryInProgress)
+                RefreshFilter();
+        }).ConfigureAwait(false);
+    }
+
+    private void HandleLoadFailure(
+        Exception ex,
+        string label,
+        long generation,
+        CancellationTokenSource cts)
+    {
+        if (!IsCurrentLoad(generation, cts))
+            return;
+
+        _currentCacheLoad = null;
+        _currentLoadComplete = false;
+        IsLoading = false;
+        ClearLoadedState();
+        if (ex is EvtxReadException evtxError)
+        {
+            StatusText = "Indisponivel: " + evtxError.Message;
+            var accessDenied = evtxError.Message.Contains(
+                                   "acesso negado", StringComparison.OrdinalIgnoreCase)
+                               || evtxError.Message.Contains(
+                                   "access denied", StringComparison.OrdinalIgnoreCase);
+            if (accessDenied)
+            {
+                Log("Carga exige administrador: " + label);
+                AdminElevationRequested?.Invoke(label);
+            }
+            else
+            {
+                Log("Carga indisponivel: " + evtxError.Message);
+            }
+        }
+        else
+        {
+            StatusText = "Erro: " + ex.Message;
+            Log("ERRO carga: " + ex);
+        }
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void TryAbortLoad(CacheLoad load)
+    {
+        try { _cache.AbortLoad(load); }
+        catch (Exception ex) { Log("ERRO ao descartar carga incompleta: " + ex.Message); }
+    }
+
+    /// <summary>Promove a proxima pagina filtrada do cache para a grid.</summary>
     public void PromotePage()
     {
-        if (string.IsNullOrEmpty(_currentLoadKey)) return;
-        // Keyset pagination (WHERE id > lastId): custo O(1) mesmo em paginas profundas.
-        var (page, nextId) = _cache.PageAfter(_currentLoadKey, _lastCacheId, PageSize);
-        if (page.Count == 0) return;
-        foreach (var r in page) Events.Add(r);
-        _cacheShown += page.Count;
-        _lastCacheId = nextId;
-        RefreshFilter();
-        OnPropertyChanged(nameof(HasMoreToLoad));
-        OnPropertyChanged(nameof(BufferedCount));
+        if (_disposed || _queryInProgress || !_hasMoreToLoad)
+            return;
+        StartQuery(reset: false);
     }
 
     private void OpenFile()
@@ -629,7 +565,7 @@ public sealed class MainViewModel : ViewModelBase
         if (dlg.ShowDialog() != true) return;
         var path = dlg.FileName;
         Log($"Abrindo arquivo: {path}");
-        StartLoad(() => _reader.Read(path, _cts!.Token), Path.GetFileName(path),
+        StartLoad(token => _reader.Read(path, token), Path.GetFileName(path),
             new LoadRequest { Kind = LoadKind.File, Source = path });
     }
 
@@ -638,34 +574,20 @@ public sealed class MainViewModel : ViewModelBase
         if (param is not LogNode node || string.IsNullOrEmpty(node.ChannelName)) return;
         var channel = node.ChannelName!;
 
-        // Filtro personalizado: aplica os IDs apos a carga.
-        if (!string.IsNullOrEmpty(node.FilterIds))
-        {
-            _pendingFilterIds = node.FilterIds;
-            _pendingDescription = node.Description;
-        }
-        else
-        {
-            _pendingFilterIds = null;
-            _pendingDescription = null;
-        }
-
         Log($"Lendo channel ao vivo: {channel}" +
             (node.FilterIds != null ? $" (filtro: {node.FilterIds})" : ""));
-        StartLoad(() => _reader.ReadChannel(channel, _cts!.Token), channel,
+        if (!string.IsNullOrEmpty(node.Description))
+            Log("Desc: " + node.Description);
+        StartLoad(token => _reader.ReadChannel(channel, token), channel,
             new LoadRequest { Kind = LoadKind.Channel, Source = channel, FilterIds = node.FilterIds });
     }
-
-    /// <summary>IDs a aplicar apos a proxima carga (filtros personalizados).</summary>
-    private string? _pendingFilterIds;
-    private string? _pendingDescription;
 
     /// <summary>Carrega o log System da maquina local (botao "Maquina local").</summary>
     private void LoadLocalMachine()
     {
         const string channel = "System";
         Log("Carregando maquina local: " + channel);
-        StartLoad(() => _reader.ReadChannel(channel, _cts!.Token), channel,
+        StartLoad(token => _reader.ReadChannel(channel, token), channel,
             new LoadRequest { Kind = LoadKind.Channel, Source = channel });
     }
 
@@ -674,13 +596,11 @@ public sealed class MainViewModel : ViewModelBase
     {
         if (_lastLoad is null) return;
         var req = _lastLoad;
-        // Restaura filtro personalizado pendente para re-aplicar apos a carga.
-        _pendingFilterIds = req.FilterIds;
         Log("Atualizando: " + req.Source);
         StartLoad(
-            () => req.Kind == LoadKind.File
-                ? _reader.Read(req.Source, _cts!.Token)
-                : _reader.ReadChannel(req.Source, _cts!.Token),
+            token => req.Kind == LoadKind.File
+                ? _reader.Read(req.Source, token)
+                : _reader.ReadChannel(req.Source, token),
             req.Source, req, forceReload: true);
     }
 
@@ -710,122 +630,322 @@ public sealed class MainViewModel : ViewModelBase
         };
     }
 
-    /// <summary>Snapshot de IDs validos para MinOccurrences (computado no RefreshFilter).</summary>
-    private IReadOnlySet<int>? _idsAboveMin;
-    /// <summary>Cache do EventFilter construido uma vez por refresh (nao recompoe por item).</summary>
-    private EventFilter _filterCache = new();
-
-    private bool FilterPredicate(object item)
-    {
-        if (item is not EventRecord e) return false;
-        if (!_filterCache.Matches(e)) return false;
-        // MinOccurrences: mantem so eventos cujo ID tem >= N ocorrencias no total carregado.
-        if (_minOccurrences > 0 && _idsAboveMin is { } valid && !valid.Contains(e.EventId))
-            return false;
-        return true;
-    }
-
-    public void RefreshFilter()
-    {
-        // Recompoe o filtro UMA vez (antes do Refresh que reavalia todos itens via FilterPredicate).
-        _filterCache = BuildFilter();
-        // Pre-computa set de IDs que atingem o minimo de ocorrencias (sobre todos os Events).
-        if (_minOccurrences > 0)
-        {
-            var counts = new Dictionary<int, int>();
-            foreach (var e in Events)
-                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
-            _idsAboveMin = counts.Where(kv => kv.Value >= _minOccurrences)
-                                 .Select(kv => kv.Key).ToHashSet();
-        }
-        else _idsAboveMin = null;
-
-        EventsView.Refresh();
-        UpdateCounts();
-        // Recalculo de IDs vai em thread separada com debounce (listas enormes).
-        _idsDebounce.IsEnabled = true;
-    }
-
-    /// <summary>Caixa lateral: EventIDs presentes na tela atual (frequencia decrescente).</summary>
+    /// <summary>Caixa lateral: EventIDs presentes no resultado filtrado completo.</summary>
     public ObservableCollection<EventIdCount> VisibleEventIds { get; } = [];
 
-    private void UpdateVisibleEventIds()
+    public void RefreshFilter() => StartQuery(reset: true);
+
+    public void ApplySort(string propertyName, ListSortDirection direction)
     {
-        // Itera sobre Events (bruto) aplicando o filtro uma unica vez - evita
-        // reentrar no FilterPredicate via EventsView.OfType (caro em grandes listas).
-        var filter = BuildFilter();
-        var counts = new Dictionary<int, int>();
-        foreach (var e in Events)
+        var field = propertyName switch
         {
-            if (!filter.Matches(e)) continue;
-            if (_minOccurrences > 0 && _idsAboveMin is { } valid && !valid.Contains(e.EventId))
-                continue;
-            counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
+            nameof(EventRecord.RecordId) => EventSortField.RecordId,
+            nameof(EventRecord.TimeCreated) => EventSortField.TimeCreated,
+            nameof(EventRecord.ProviderName) => EventSortField.ProviderName,
+            nameof(EventRecord.EventId) => EventSortField.EventId,
+            nameof(EventRecord.LevelDisplayName) => EventSortField.Level,
+            nameof(EventRecord.LogName) => EventSortField.LogName,
+            nameof(EventRecord.MachineName) => EventSortField.MachineName,
+            nameof(EventRecord.Message) => EventSortField.Message,
+            _ => EventSortField.CacheOrder
+        };
+        _sort = new EventSort(field, direction == ListSortDirection.Descending);
+        RefreshFilter();
+    }
+
+    private void StartQuery(bool reset)
+    {
+        if (_disposed)
+            return;
+
+        var load = _currentCacheLoad;
+        if (load is null)
+        {
+            if (!IsLoading)
+                StatusText = "Nenhum evento carregado.";
+            return;
         }
-        VisibleEventIds.Clear();
-        foreach (var kv in counts.OrderByDescending(x => x.Value))
-            VisibleEventIds.Add(new EventIdCount(kv.Key, kv.Value));
-    }
 
-    /// <summary>
-    /// Recalculo de IDs em thread separada (cancelavel). Snapshot dos filtros e dos
-    /// eventos e feito na UI thread; a contagem roda fora dela; resultado volta no Dispatcher.
-    /// </summary>
-    private void UpdateVisibleEventIdsAsync()
-    {
-        _idsCts?.Cancel();
-        _idsCts = new CancellationTokenSource();
-        var token = _idsCts.Token;
-
+        var cts = new CancellationTokenSource();
+        lock (_operationSync)
+        {
+            _queryCts?.Cancel();
+            _queryCts = cts;
+        }
+        var queryGeneration = ++_queryGeneration;
+        var loadGeneration = _loadGeneration;
         var filter = BuildFilter();
-        var idsAboveMin = _idsAboveMin;
         var minOccurrences = _minOccurrences;
-        // Snapshot imutavel da lista para evitar races durante a iteracao.
-        var snapshot = Events.ToArray();
+        var cursor = reset ? null : _pageCursor;
+        var sort = _sort;
 
-        Task.Run(() =>
+        if (reset)
         {
-            token.ThrowIfCancellationRequested();
-            var counts = new Dictionary<int, int>();
-            foreach (var e in snapshot)
-            {
-                if (!filter.Matches(e)) continue;
-                if (minOccurrences > 0 && idsAboveMin is { } valid && !valid.Contains(e.EventId))
-                    continue;
-                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
-            }
-            return counts.OrderByDescending(x => x.Value)
-                         .Select(kv => new EventIdCount(kv.Key, kv.Value))
-                         .ToList();
-        }, token).ContinueWith(t =>
-        {
-            if (t.IsCanceled || t.IsFaulted) return;
+            Events.Clear();
             VisibleEventIds.Clear();
-            foreach (var item in t.Result) VisibleEventIds.Add(item);
-        }, _uiScheduler);
+            _pageCursor = null;
+            SetHasMoreToLoad(false);
+        }
+
+        FilterDescription = filter.Description();
+        _queryInProgress = true;
+        _activeQueryTask = TrackTask(RunQueryAsync(
+            load, loadGeneration, queryGeneration, cts,
+            filter, minOccurrences, sort, cursor, reset));
     }
 
-    private void UpdateCounts()
+    private async Task RunQueryAsync(
+        CacheLoad load,
+        long loadGeneration,
+        long queryGeneration,
+        CancellationTokenSource cts,
+        EventFilter filter,
+        int minOccurrences,
+        EventSort sort,
+        EventPageCursor? cursor,
+        bool reset)
     {
-        var filter = BuildFilter();
-        int matched = Events.Count(filter.Matches);
-        FilterDescription = filter.Description();
-        StatusText = Events.Count == 0
-            ? "Nenhum evento carregado."
-            : $"{matched:N0} de {Events.Count:N0} eventos";
+        var token = cts.Token;
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var (records, nextCursor) = _cache.PageAfter(
+                    load, cursor, PageSize, filter, minOccurrences, sort, token);
+                if (!reset)
+                    return new CacheQueryResult(
+                        0, 0, records, nextCursor, null);
+
+                var rawCount = _cache.Count(
+                    load, cancellationToken: token);
+                var matchedCount = _cache.Count(
+                    load, filter, minOccurrences, token);
+                var eventIds = _cache.CountEventIds(
+                    load, filter, minOccurrences, token);
+                token.ThrowIfCancellationRequested();
+                return new CacheQueryResult(
+                    rawCount, matchedCount, records, nextCursor, eventIds);
+            }, token).ConfigureAwait(false);
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentQuery(load, loadGeneration, queryGeneration, cts))
+                    return;
+
+                if (reset)
+                    Events.Clear();
+                foreach (var record in result.Records)
+                    Events.Add(record);
+
+                _pageCursor = result.Cursor;
+                if (result.EventIds is not null)
+                {
+                    _matchedCount = result.MatchedCount;
+                    SetBufferedCount(IsLoading
+                        ? Math.Max(_bufferedCount, result.RawCount)
+                        : result.RawCount);
+                    VisibleEventIds.Clear();
+                    foreach (var (eventId, count) in result.EventIds)
+                        VisibleEventIds.Add(new EventIdCount(eventId, count));
+
+                    StatusText = IsLoading
+                        ? $"Carregando... {_bufferedCount:N0} lidos, {_matchedCount:N0} correspondem"
+                        : $"{_matchedCount:N0} de {_bufferedCount:N0} eventos";
+                }
+                SetHasMoreToLoad(Events.Count < _matchedCount);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Uma consulta mais nova assumiu a UI.
+        }
+        catch (InvalidOperationException) when (
+            !IsCurrentQuery(load, loadGeneration, queryGeneration, cts))
+        {
+            // A geracao foi substituida enquanto a consulta aguardava o cache.
+        }
+        catch (Exception ex)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentQuery(load, loadGeneration, queryGeneration, cts))
+                {
+                    StatusText = "Falha ao filtrar: " + ex.Message;
+                    Log("ERRO filtro: " + ex);
+                }
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                lock (_operationSync)
+                {
+                    if (ReferenceEquals(_queryCts, cts))
+                    {
+                        _queryInProgress = false;
+                        _queryCts = null;
+                    }
+                }
+            }).ConfigureAwait(false);
+            lock (_operationSync)
+                cts.Dispose();
+        }
+    }
+
+    private bool ShouldAutoApply() =>
+        _autoApplyFilter && !_updatingFilters && !_disposed;
+
+    private void ScheduleFilterRefresh()
+    {
+        if (!ShouldAutoApply())
+            return;
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private bool CanExport() =>
+        !_disposed && !_isExporting && _currentLoadComplete && _currentCacheLoad is not null;
+
+    private void CancelCurrentOperation()
+    {
+        lock (_operationSync)
+        {
+            if (IsLoading)
+                _loadCts?.Cancel();
+            else if (_isExporting)
+                _exportCts?.Cancel();
+        }
+    }
+
+    private bool IsCurrentLoad(long generation, CancellationTokenSource cts) =>
+        !_disposed
+        && generation == _loadGeneration
+        && ReferenceEquals(Volatile.Read(ref _loadCts), cts);
+
+    private bool IsCurrentQuery(
+        CacheLoad load,
+        long loadGeneration,
+        long queryGeneration,
+        CancellationTokenSource cts) =>
+        !_disposed
+        && loadGeneration == _loadGeneration
+        && queryGeneration == _queryGeneration
+        && Equals(load, _currentCacheLoad)
+        && ReferenceEquals(Volatile.Read(ref _queryCts), cts);
+
+    private bool IsCurrentExport(long generation, CancellationTokenSource cts) =>
+        !_disposed
+        && generation == _exportGeneration
+        && ReferenceEquals(Volatile.Read(ref _exportCts), cts);
+
+    private static string GetSourceVersion(LoadRequest request)
+    {
+        if (request.Kind != LoadKind.File)
+            return "live";
+
+        var file = new FileInfo(request.Source);
+        return $"{file.Length}:{file.LastWriteTimeUtc.Ticks}";
+    }
+
+    private void ApplyPresetFilter(string? filterIds)
+    {
+        _updatingFilters = true;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(filterIds))
+            {
+                _idFilterText = filterIds;
+                _appliedPresetFilterIds = filterIds;
+                OnPropertyChanged(nameof(IdFilterText));
+                Log("Filtro personalizado aplicado: " + filterIds);
+            }
+            else
+            {
+                if (_appliedPresetFilterIds == _idFilterText)
+                {
+                    _idFilterText = string.Empty;
+                    OnPropertyChanged(nameof(IdFilterText));
+                }
+                _appliedPresetFilterIds = null;
+            }
+        }
+        finally
+        {
+            _updatingFilters = false;
+        }
+    }
+
+    private void SetBufferedCount(int value)
+    {
+        if (_bufferedCount == value)
+            return;
+        _bufferedCount = value;
+        OnPropertyChanged(nameof(BufferedCount));
+    }
+
+    private void SetHasMoreToLoad(bool value)
+    {
+        if (_hasMoreToLoad == value)
+            return;
+        _hasMoreToLoad = value;
+        OnPropertyChanged(nameof(HasMoreToLoad));
+    }
+
+    private void ClearLoadedState()
+    {
+        _pageCursor = null;
+        _matchedCount = 0;
+        SetBufferedCount(0);
+        SetHasMoreToLoad(false);
+        Events.Clear();
+        VisibleEventIds.Clear();
+        SelectedEvent = null;
+    }
+
+    private Task InvokeOnUiAsync(Action action)
+    {
+        if (_disposed)
+            return Task.CompletedTask;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        return dispatcher.InvokeAsync(action).Task;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
     private void ClearFilter()
     {
-        _searchText = string.Empty; _excludeText = string.Empty;
-        _idFilterText = string.Empty; _excludeIdFilterText = string.Empty; _providerFilterText = string.Empty;
-        _minOccurrences = 0;
-        OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
-        OnPropertyChanged(nameof(MinOccurrences));
-        foreach (var t in SeverityToggles) t.IsChecked = true;
-        _criticalChecked = _errorChecked = _warningChecked = _infoChecked = _verboseChecked = true;
+        _updatingFilters = true;
+        try
+        {
+            _searchDebounce.IsEnabled = false;
+            _searchText = string.Empty; _excludeText = string.Empty;
+            _idFilterText = string.Empty; _excludeIdFilterText = string.Empty; _providerFilterText = string.Empty;
+            _minOccurrences = 0;
+            _appliedPresetFilterIds = null;
+            OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
+            OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
+            OnPropertyChanged(nameof(MinOccurrences));
+            foreach (var toggle in SeverityToggles)
+                toggle.IsChecked = true;
+            _criticalChecked = _errorChecked = _warningChecked = _infoChecked = _verboseChecked = true;
+        }
+        finally
+        {
+            _updatingFilters = false;
+        }
         _undoSnapshot = null;
+        CommandManager.InvalidateRequerySuggested();
         RefreshFilter();
     }
 
@@ -845,7 +965,7 @@ public sealed class MainViewModel : ViewModelBase
             MinOccurrences = _minOccurrences,
             SeverityToggles = SeverityToggles.Select(t => t.IsChecked).ToArray()
         };
-        OnPropertyChanged(nameof(UndoFilterCommand));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     /// <summary>Restaura o estado anterior dos filtros (botao Desfazer).</summary>
@@ -853,17 +973,27 @@ public sealed class MainViewModel : ViewModelBase
     {
         if (_undoSnapshot is null) return;
         var s = _undoSnapshot;
-        _searchText = s.SearchText; _excludeText = s.ExcludeText;
-        _idFilterText = s.IdFilterText; _excludeIdFilterText = s.ExcludeIdFilterText;
-        _providerFilterText = s.ProviderFilterText;
-        _minOccurrences = s.MinOccurrences;
-        OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-        OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText));
-        OnPropertyChanged(nameof(ProviderFilterText)); OnPropertyChanged(nameof(MinOccurrences));
-        for (int i = 0; i < SeverityToggles.Count && i < s.SeverityToggles.Length; i++)
-            SeverityToggles[i].IsChecked = s.SeverityToggles[i];
+        _updatingFilters = true;
+        try
+        {
+            _searchDebounce.IsEnabled = false;
+            _searchText = s.SearchText; _excludeText = s.ExcludeText;
+            _idFilterText = s.IdFilterText; _excludeIdFilterText = s.ExcludeIdFilterText;
+            _providerFilterText = s.ProviderFilterText;
+            _minOccurrences = s.MinOccurrences;
+            _appliedPresetFilterIds = null;
+            OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
+            OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText));
+            OnPropertyChanged(nameof(ProviderFilterText)); OnPropertyChanged(nameof(MinOccurrences));
+            for (var i = 0; i < SeverityToggles.Count && i < s.SeverityToggles.Length; i++)
+                SeverityToggles[i].IsChecked = s.SeverityToggles[i];
+        }
+        finally
+        {
+            _updatingFilters = false;
+        }
         _undoSnapshot = null;
-        OnPropertyChanged(nameof(UndoFilterCommand));
+        CommandManager.InvalidateRequerySuggested();
         RefreshFilter();
     }
 
@@ -879,6 +1009,9 @@ public sealed class MainViewModel : ViewModelBase
 
     private void Export(string ext)
     {
+        if (_currentCacheLoad is not { } load)
+            return;
+
         var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
         var dlg = new SaveFileDialog
         {
@@ -892,42 +1025,149 @@ public sealed class MainViewModel : ViewModelBase
             FileName = $"eventos_filtrados_{stamp}{ext}"
         };
         if (dlg.ShowDialog() != true) return;
-        var filtered = EventsView.OfType<EventRecord>().ToList();
+
+        StartExport(load, BuildFilter(), _minOccurrences, ext, dlg.FileName);
+    }
+
+    private void StartExport(
+        CacheLoad load,
+        EventFilter filter,
+        int minOccurrences,
+        string extension,
+        string destination)
+    {
+        var cts = new CancellationTokenSource();
+        lock (_operationSync)
+        {
+            _exportCts?.Cancel();
+            _exportCts = cts;
+        }
+        var generation = ++_exportGeneration;
+        _isExporting = true;
+        StatusText = "Exportando resultado completo...";
+        CommandManager.InvalidateRequerySuggested();
+        _activeExportTask = TrackTask(RunExportAsync(
+            load, filter, minOccurrences, _sort, extension, destination, generation, cts));
+    }
+
+    private async Task RunExportAsync(
+        CacheLoad load,
+        EventFilter filter,
+        int minOccurrences,
+        EventSort sort,
+        string extension,
+        string destination,
+        long generation,
+        CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            switch (ext)
+            var count = await Task.Run(() =>
             {
-                case ".csv": ExportService.ToCsv(filtered, dlg.FileName); break;
-                case ".json": ExportService.ToJson(filtered, dlg.FileName); break;
-                case ".xml":
-                    // Wrap dos XMLs individuais num unico <Events> root.
-                    var sb = new StringBuilder();
-                    sb.Append("<Events>");
-                    foreach (var e in filtered)
-                    {
-                        var body = e.Xml ?? "<Event/>";
-                        if (body.StartsWith("<Event", StringComparison.OrdinalIgnoreCase))
-                            sb.Append(body);
-                        else
-                            sb.Append("<Event>").Append(body).Append("</Event>");
-                    }
-                    sb.Append("</Events>");
-                    File.WriteAllText(dlg.FileName, sb.ToString(), System.Text.Encoding.UTF8);
-                    break;
-            }
-            StatusText = $"Exportado {filtered.Count:N0} eventos.";
-            Log($"Export {ext}: {filtered.Count} eventos -> {Path.GetFileName(dlg.FileName)}");
+                var total = _cache.Count(load, filter, minOccurrences, token);
+                var records = _cache.Enumerate(
+                    load, filter, minOccurrences, sort, token);
+                switch (extension)
+                {
+                    case ".csv":
+                        ExportService.ToCsv(records, temporary);
+                        break;
+                    case ".json":
+                        ExportService.ToJson(records, temporary);
+                        break;
+                    case ".xml":
+                        ExportXml(records, temporary, token);
+                        break;
+                    default:
+                        throw new InvalidOperationException("Formato de exportacao invalido.");
+                }
+                token.ThrowIfCancellationRequested();
+                File.Move(temporary, destination, overwrite: true);
+                return total;
+            }, token).ConfigureAwait(false);
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentExport(generation, cts))
+                    return;
+                StatusText = $"Exportado {count:N0} eventos.";
+                Log($"Export {extension}: {count} eventos -> {Path.GetFileName(destination)}");
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentExport(generation, cts))
+                    StatusText = "Exportacao cancelada.";
+            }).ConfigureAwait(false);
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentExport(generation, cts))
+                    StatusText = "Exportacao cancelada.";
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            StatusText = "Falha export: " + ex.Message;
-            Log("ERRO export: " + ex);
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentExport(generation, cts))
+                    return;
+                StatusText = "Falha export: " + ex.Message;
+                Log("ERRO export: " + ex);
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDeleteTemporaryFile(temporary);
+            await InvokeOnUiAsync(() =>
+            {
+                lock (_operationSync)
+                {
+                    if (ReferenceEquals(_exportCts, cts))
+                    {
+                        if (IsCurrentExport(generation, cts))
+                            _isExporting = false;
+                        _exportCts = null;
+                        CommandManager.InvalidateRequerySuggested();
+                    }
+                }
+            }).ConfigureAwait(false);
+            lock (_operationSync)
+                cts.Dispose();
         }
     }
 
-    /// <summary>Exporta a contagem de EventIDs visiveis como CSV (id,quantidade) - util pra grafico no Excel.</summary>
+    private static void ExportXml(
+        IEnumerable<EventRecord> records,
+        string path,
+        CancellationToken token)
+    {
+        using var writer = new StreamWriter(path, false, new UTF8Encoding(false));
+        writer.Write("<Events>");
+        foreach (var record in records)
+        {
+            token.ThrowIfCancellationRequested();
+            var body = record.Xml ?? "<Event/>";
+            if (body.StartsWith("<Event", StringComparison.OrdinalIgnoreCase))
+                writer.Write(body);
+            else
+                writer.Write("<Event>" + body + "</Event>");
+        }
+        writer.Write("</Events>");
+    }
+
+    /// <summary>Exporta a contagem de EventIDs do resultado filtrado completo.</summary>
     private void ExportIds()
     {
+        if (_currentCacheLoad is not { } load)
+            return;
+
         var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
         var dlg = new SaveFileDialog
         {
@@ -935,22 +1175,186 @@ public sealed class MainViewModel : ViewModelBase
             FileName = $"ids_contagem_{stamp}.csv"
         };
         if (dlg.ShowDialog() != true) return;
+
+        var cts = new CancellationTokenSource();
+        lock (_operationSync)
+        {
+            _exportCts?.Cancel();
+            _exportCts = cts;
+        }
+        var generation = ++_exportGeneration;
+        _isExporting = true;
+        StatusText = "Exportando contagem de IDs...";
+        CommandManager.InvalidateRequerySuggested();
+        _activeExportTask = TrackTask(RunExportIdsAsync(
+            load, BuildFilter(), _minOccurrences, dlg.FileName, generation, cts));
+    }
+
+    private async Task RunExportIdsAsync(
+        CacheLoad load,
+        EventFilter filter,
+        int minOccurrences,
+        string destination,
+        long generation,
+        CancellationTokenSource cts)
+    {
+        var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var counts = new Dictionary<int, int>();
-            foreach (var e in EventsView.OfType<EventRecord>())
-                counts[e.EventId] = counts.GetValueOrDefault(e.EventId) + 1;
-            using var w = new StreamWriter(dlg.FileName, false, System.Text.Encoding.UTF8);
-            w.WriteLine("EventId,Quantidade");
-            foreach (var kv in counts.OrderByDescending(x => x.Value))
-                w.WriteLine($"{kv.Key},{kv.Value}");
-            StatusText = $"IDs exportados: {counts.Count} unicos.";
-            Log($"Export IDs: {counts.Count} IDs -> {Path.GetFileName(dlg.FileName)}");
+            var uniqueCount = await Task.Run(() =>
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                var counts = _cache.CountEventIds(
+                    load, filter, minOccurrences, cts.Token);
+                using (var writer = new StreamWriter(temporary, false, new UTF8Encoding(false)))
+                {
+                    writer.WriteLine("EventId,Quantidade");
+                    foreach (var (eventId, count) in counts)
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        writer.WriteLine($"{eventId},{count}");
+                    }
+                }
+                cts.Token.ThrowIfCancellationRequested();
+                File.Move(temporary, destination, overwrite: true);
+                return counts.Count;
+            }, cts.Token).ConfigureAwait(false);
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentExport(generation, cts))
+                    return;
+                StatusText = $"IDs exportados: {uniqueCount} unicos.";
+                Log($"Export IDs: {uniqueCount} IDs -> {Path.GetFileName(destination)}");
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentExport(generation, cts))
+                    StatusText = "Exportacao cancelada.";
+            }).ConfigureAwait(false);
+        }
+        catch (Exception) when (cts.IsCancellationRequested)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                if (IsCurrentExport(generation, cts))
+                    StatusText = "Exportacao cancelada.";
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            StatusText = "Falha export IDs: " + ex.Message;
-            Log("ERRO export IDs: " + ex);
+            await InvokeOnUiAsync(() =>
+            {
+                if (!IsCurrentExport(generation, cts))
+                    return;
+                StatusText = "Falha export IDs: " + ex.Message;
+                Log("ERRO export IDs: " + ex);
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDeleteTemporaryFile(temporary);
+            await InvokeOnUiAsync(() =>
+            {
+                lock (_operationSync)
+                {
+                    if (ReferenceEquals(_exportCts, cts))
+                    {
+                        if (IsCurrentExport(generation, cts))
+                            _isExporting = false;
+                        _exportCts = null;
+                        CommandManager.InvalidateRequerySuggested();
+                    }
+                }
+            }).ConfigureAwait(false);
+            lock (_operationSync)
+                cts.Dispose();
+        }
+    }
+
+    private static void TryDeleteTemporaryFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine("Falha ao remover arquivo temporario: " + ex.Message);
+        }
+    }
+
+    private Task TrackTask(Task task)
+    {
+        lock (_tasksSync)
+            _inFlightTasks.Add(task);
+
+        _ = task.ContinueWith(
+            completed =>
+            {
+                lock (_tasksSync)
+                    _inFlightTasks.Remove(completed);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return task;
+    }
+
+    public ValueTask DisposeAsync() => new(BeginDispose());
+
+    private Task BeginDispose()
+    {
+        lock (_disposeSync)
+        {
+            if (_disposeTask is not null)
+                return _disposeTask;
+
+            _disposed = true;
+            _searchDebounce.Stop();
+            AdminElevationRequested = null;
+
+            Task[] tasks;
+            lock (_tasksSync)
+                tasks = _inFlightTasks.ToArray();
+            lock (_operationSync)
+            {
+                _loadCts?.Cancel();
+                _queryCts?.Cancel();
+                _exportCts?.Cancel();
+            }
+
+            _disposeTask = DisposeResourcesAsync(tasks);
+            return _disposeTask;
+        }
+    }
+
+    private async Task DisposeResourcesAsync(params Task[] tasks)
+    {
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine("Falha ao finalizar tarefas: " + ex);
+        }
+        finally
+        {
+            lock (_operationSync)
+            {
+                _loadCts?.Dispose();
+                _queryCts?.Dispose();
+                _exportCts?.Dispose();
+                _loadCts = null;
+                _queryCts = null;
+                _exportCts = null;
+            }
+            _cache.Dispose();
         }
     }
 
@@ -962,6 +1366,13 @@ public sealed class MainViewModel : ViewModelBase
                   "https://gitlab.com/mauricio.menon/smin_event_viewer";
         System.Windows.MessageBox.Show(msg, "Sobre", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
     }
+
+    private sealed record CacheQueryResult(
+        int RawCount,
+        int MatchedCount,
+        IReadOnlyList<EventRecord> Records,
+        EventPageCursor? Cursor,
+        IReadOnlyList<(int EventId, int Count)>? EventIds);
 }
 
 public sealed class SeverityToggle(EventSeverity severity, bool initial, Action<bool> onChange) : ViewModelBase

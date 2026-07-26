@@ -37,7 +37,7 @@ public sealed record EventFilter
         && string.IsNullOrWhiteSpace(ExcludeText)
         && (EventIds is null || EventIds.Count == 0)
         && (ExcludeEventIds is null || ExcludeEventIds.Count == 0)
-        && (Severities is null || Severities.Count == 0)
+        && Severities is null
         && (Providers is null || Providers.Count == 0)
         && FromTime is null
         && ToTime is null;
@@ -51,7 +51,7 @@ public sealed record EventFilter
         if (ExcludeEventIds is { Count: > 0 } && ExcludeEventIds.Contains(e.EventId))
             return false;
 
-        if (Severities is { Count: > 0 } && !Severities.Contains(e.Severity))
+        if (Severities is not null && !Severities.Contains(e.Severity))
             return false;
 
         if (Providers is { Count: > 0 }
@@ -64,17 +64,19 @@ public sealed record EventFilter
         if (ToTime is { } to && e.TimeCreated > to)
             return false;
 
-        if (!string.IsNullOrEmpty(SearchText))
+        var searchText = SearchText.Trim();
+        if (searchText.Length > 0)
         {
             // Contem busca: precisa achar em algum dos campos.
-            if (!MatchesText(e, SearchText))
+            if (!MatchesText(e, searchText))
                 return false;
         }
 
-        if (!string.IsNullOrEmpty(ExcludeText))
+        var excludeText = ExcludeText.Trim();
+        if (excludeText.Length > 0)
         {
             // Nao contem: se achar em qualquer campo, rejeita.
-            if (MatchesText(e, ExcludeText))
+            if (MatchesText(e, excludeText))
                 return false;
         }
 
@@ -100,8 +102,10 @@ public sealed record EventFilter
             parts.Add("ID=" + string.Join(",", EventIds.Order()));
         if (ExcludeEventIds is { Count: > 0 })
             parts.Add("ExclID=" + string.Join(",", ExcludeEventIds.Order()));
-        if (Severities is { Count: > 0 })
-            parts.Add("Level=" + string.Join(",", Severities.Select(s => s.ToString())));
+        if (Severities is not null)
+            parts.Add(Severities.Count == 0
+                ? "Level=(nenhum)"
+                : "Level=" + string.Join(",", Severities.Select(s => s.ToString())));
         if (Providers is { Count: > 0 })
             parts.Add("Source=" + string.Join(",", Providers));
         if (FromTime is { } f)
@@ -109,9 +113,9 @@ public sealed record EventFilter
         if (ToTime is { } t)
             parts.Add("ate<=" + t.ToString("yyyy-MM-dd HH:mm"));
         if (!string.IsNullOrWhiteSpace(SearchText))
-            parts.Add("busca=\"" + SearchText + "\"");
+            parts.Add("busca=\"" + SearchText.Trim() + "\"");
         if (!string.IsNullOrWhiteSpace(ExcludeText))
-            parts.Add("NAOcontem=\"" + ExcludeText + "\"");
+            parts.Add("NAOcontem=\"" + ExcludeText.Trim() + "\"");
         return string.Join(" AND ", parts);
     }
 

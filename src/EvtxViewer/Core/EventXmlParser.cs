@@ -48,7 +48,7 @@ internal static class EventXmlParser
         int? qualifiers = idElem?.Attribute("Qualifiers") is { } a && int.TryParse(a.Value, out var q) ? q : null;
 
         byte level = ParseByte(sys?.Element(evtNs + "Level")?.Value);
-        string levelName = sys?.Element(evtNs + "Level")?.Value ?? string.Empty;
+        string levelName = EventLevel.DisplayName(level);
         int? opcode = ParseNullableInt(sys?.Element(evtNs + "Opcode")?.Value);
         int? task = ParseNullableInt(sys?.Element(evtNs + "Task")?.Value);
 

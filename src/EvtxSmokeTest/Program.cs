@@ -10,4 +10,5 @@ try {
     Console.WriteLine("ERRO CAPTURADO:");
     Console.WriteLine(ex.GetType().Name + ": " + ex.Message);
     Console.WriteLine(ex.ToString());
+    Environment.ExitCode = 1;
 }

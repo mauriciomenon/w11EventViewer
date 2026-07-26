@@ -36,8 +36,19 @@ public partial class FiltersHelpWindow : Window
 
     private void OnCopyAll(object sender, RoutedEventArgs e)
     {
-        try { Clipboard.SetText(ContentBox.Text); }
-        catch { /* Clipboard pode falhar em alguns ambientes */ }
+        try
+        {
+            Clipboard.SetText(ContentBox.Text);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                "Nao foi possivel copiar: " + ex.Message,
+                "Clipboard",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();

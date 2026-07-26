@@ -1,6 +1,8 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using EvtxViewer.Core;
 using EvtxViewer.ViewModels;
 
 namespace EvtxViewer.Views;
@@ -8,6 +10,8 @@ namespace EvtxViewer.Views;
 public partial class MainWindow : Window
 {
     private MainViewModel _vm = null!;
+    private bool _shutdownStarted;
+    private bool _shutdownComplete;
 
     public MainWindow()
     {
@@ -51,6 +55,29 @@ public partial class MainWindow : Window
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
 
+    protected override async void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _shutdownComplete)
+            return;
+
+        e.Cancel = true;
+        if (_shutdownStarted)
+            return;
+
+        _shutdownStarted = true;
+        _vm.AdminElevationRequested -= OnAdminElevationRequested;
+        await _vm.DisposeAsync();
+        _shutdownComplete = true;
+        _ = Dispatcher.BeginInvoke(Close);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        DataContext = null;
+        base.OnClosed(e);
+    }
+
     private void OnLogNodeSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         if (e.NewValue is LogNode node && !node.IsGroup && !string.IsNullOrEmpty(node.ChannelName))
@@ -86,7 +113,7 @@ public partial class MainWindow : Window
     {
         var sb = new System.Text.StringBuilder();
         foreach (var msg in _vm.LogMessages) sb.AppendLine(msg);
-        try { Clipboard.SetText(sb.ToString()); } catch { }
+        CopyToClipboard(sb.ToString());
     }
 
     /// <summary>Reinicia o app com privilegios de administrador (UAC) para ler canal Security.</summary>
@@ -100,6 +127,9 @@ public partial class MainWindow : Window
         _adminAsked = true;
         Dispatcher.BeginInvoke(() =>
         {
+            if (_shutdownStarted || !IsLoaded)
+                return;
+
             var r = MessageBox.Show(this,
                 $"O log '{label}' exige privilegios de administrador.\n\nDeseja reiniciar o programa como administrador?",
                 "Acesso negado", MessageBoxButton.YesNo, MessageBoxImage.Question,
@@ -141,6 +171,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnEventsSorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        var direction = e.Column.SortDirection
+            != System.ComponentModel.ListSortDirection.Ascending
+            ? System.ComponentModel.ListSortDirection.Ascending
+            : System.ComponentModel.ListSortDirection.Descending;
+
+        foreach (var column in EventsGrid.Columns)
+            column.SortDirection = null;
+        e.Column.SortDirection = direction;
+        _vm.ApplySort(e.Column.SortMemberPath, direction);
+    }
+
     private void OnCopyRowCsv(object sender, RoutedEventArgs e)
     {
         if (_vm.SelectedEvent is null) return;
@@ -152,14 +196,16 @@ public partial class MainWindow : Window
             r.ProviderName, r.EventId.ToString(), r.LevelDisplayName,
             r.LogName, r.MachineName, r.Message ?? ""
         };
-        var csv = string.Join(",", fields.Select(f => EscapeCsv(f)));
-        try { Clipboard.SetText(csv); } catch { }
+        var csv = string.Join(",", fields.Select(ExportService.EscapeCsvField));
+        CopyToClipboard(csv);
     }
 
-    private static string EscapeCsv(string s)
+    private void OnEventsPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (s.IndexOfAny([',', '"', '\r', '\n']) < 0) return s;
-        return "\"" + s.Replace("\"", "\"\"") + "\"";
+        if (e.OriginalSource is not DependencyObject source)
+            return;
+        if (ItemsControl.ContainerFromElement(EventsGrid, source) is DataGridRow row)
+            row.IsSelected = true;
     }
 
     private static void OnCopyCanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -168,12 +214,24 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private static void OnCopyExecuted(object sender, ExecutedRoutedEventArgs e)
+    private void OnCopyExecuted(object sender, ExecutedRoutedEventArgs e)
     {
         var text = GetTargetText(e.Source as DependencyObject);
         if (string.IsNullOrEmpty(text)) return;
-        try { Clipboard.SetText(text); } catch { }
+        CopyToClipboard(text);
         e.Handled = true;
+    }
+
+    private void CopyToClipboard(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+        }
+        catch (Exception ex)
+        {
+            _vm.Log("Falha ao copiar para area de transferencia: " + ex.Message);
+        }
     }
 
     private static string? GetTargetText(DependencyObject? source)

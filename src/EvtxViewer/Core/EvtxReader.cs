@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Xml.Linq;
@@ -14,6 +15,7 @@ namespace EvtxViewer.Core;
 public sealed class EvtxReader
 {
     private const uint BatchSize = 256;
+    private const uint ReadTimeoutMilliseconds = 1000;
 
     /// <summary>
     /// Le eventos de um arquivo .evtx. Streaming/paginado. Lancavel em Task.Run.
@@ -44,26 +46,57 @@ public sealed class EvtxReader
         try
         {
             var buffer = new IntPtr[BatchSize];
-            while (!ct.IsCancellationRequested)
+            using var publisherMetadata = new PublisherMetadataCache();
+            while (true)
             {
-                if (!NativeWevtapi.EvtNext(query, BatchSize, buffer, 0xFFFFFFFF, 0, out uint returned))
+                ct.ThrowIfCancellationRequested();
+                Array.Clear(buffer);
+                if (!NativeWevtapi.EvtNext(
+                        query, BatchSize, buffer, ReadTimeoutMilliseconds, 0, out uint returned))
                 {
                     var err = Marshal.GetLastWin32Error();
                     if (err == NativeWevtapi.ErrorNoMoreItems)
                         yield break;
+                    if (err == NativeWevtapi.ErrorTimeout)
+                        continue;
                     throw new EvtxReadException(
                         $"EvtNext falhou (erro {err}): {new Win32Exception(err).Message}");
                 }
 
-                for (int i = 0; i < returned; i++)
+                try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var h = buffer[i];
-                    EventRecord? rec = null;
-                    try { rec = BuildRecord(h); }
-                    catch (EvtxRecordException) { rec = null; }
-                    finally { if (h != IntPtr.Zero) NativeWevtapi.EvtClose(h); }
-                    if (rec is not null) yield return rec;
+                    for (var i = 0; i < returned; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var eventHandle = buffer[i];
+                        buffer[i] = IntPtr.Zero;
+                        EventRecord? record = null;
+                        try
+                        {
+                            record = BuildRecord(eventHandle, publisherMetadata);
+                        }
+                        catch (EvtxRecordException ex)
+                        {
+                            Trace.WriteLine("Registro EVTX ignorado: " + ex.Message);
+                        }
+                        finally
+                        {
+                            if (eventHandle != IntPtr.Zero)
+                                NativeWevtapi.EvtClose(eventHandle);
+                        }
+                        if (record is not null)
+                            yield return record;
+                    }
+                }
+                finally
+                {
+                    for (var i = 0; i < returned; i++)
+                    {
+                        if (buffer[i] == IntPtr.Zero)
+                            continue;
+                        NativeWevtapi.EvtClose(buffer[i]);
+                        buffer[i] = IntPtr.Zero;
+                    }
                 }
             }
         }
@@ -83,37 +116,34 @@ public sealed class EvtxReader
 
         try
         {
-            // Buffer unico grande: nomes de channel raramente passam de 1KB.
-            // Uma chamada por item (nao usar probe, que avanca o enumerador duas vezes).
-            const int BufChars = 1024;
-            const int BufBytes = BufChars * 2;
-            var ptr = Marshal.AllocHGlobal(BufBytes);
+            var capacity = 1024u;
+            var ptr = Marshal.AllocHGlobal(checked((int)capacity * sizeof(char)));
             try
             {
                 while (true)
                 {
-                    bool ok = NativeWevtapi.EvtNextChannelPath(enumHandle, BufChars, ptr, out uint used);
-                    int err = Marshal.GetLastWin32Error();
+                    var ok = NativeWevtapi.EvtNextChannelPath(
+                        enumHandle, capacity, ptr, out var used);
+                    var error = Marshal.GetLastWin32Error();
 
                     if (!ok)
                     {
-                        if (err == NativeWevtapi.ErrorNoMoreItems)
+                        if (error == NativeWevtapi.ErrorNoMoreItems)
                             break;
-                        if (err == NativeWevtapi.ErrorInsufficientBuffer)
+                        if (error == NativeWevtapi.ErrorInsufficientBuffer && used > capacity)
+                        {
+                            capacity = used;
+                            ptr = Marshal.ReAllocHGlobal(
+                                ptr, checked((nint)((long)capacity * sizeof(char))));
                             continue;
-                        throw new EvtxReadException($"EvtNextChannelPath falhou: {new Win32Exception(err).Message}");
+                        }
+                        throw new EvtxReadException(
+                            $"EvtNextChannelPath falhou: {new Win32Exception(error).Message}");
                     }
 
-                    // used esta em CHARS (Wide), nao bytes. used ja inclui o null terminator.
-                    int charCount = (int)used;
-                    if (charCount > 0)
-                    {
-                        var chars = new char[charCount];
-                        Marshal.Copy(ptr, chars, 0, charCount);
-                        int len = Array.IndexOf(chars, '\0');
-                        if (len < 0) len = charCount;
-                        result.Add(new string(chars, 0, len));
-                    }
+                    var length = checked((int)used) - 1;
+                    if (length > 0)
+                        result.Add(Marshal.PtrToStringUni(ptr, length) ?? string.Empty);
                 }
             }
             finally
@@ -128,16 +158,26 @@ public sealed class EvtxReader
         }
     }
 
-    private static EventRecord BuildRecord(IntPtr eventHandle)
+    private static EventRecord BuildRecord(
+        IntPtr eventHandle,
+        PublisherMetadataCache publisherMetadata)
     {
-        var xml = RenderString(eventHandle, NativeWevtapi.EvtRenderEventXml);
+        string? xml;
+        try
+        {
+            xml = RenderString(eventHandle, NativeWevtapi.EvtRenderEventXml);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new EvtxRecordException("Falha ao renderizar XML do evento.", ex);
+        }
         if (string.IsNullOrEmpty(xml))
             throw new EvtxRecordException("Render XML retornou vazio.");
 
         // Parse defensivo: evento corrompido vira EvtxRecordException (tratado acima).
         EventXmlParser.Parsed parsed;
         try { parsed = EventXmlParser.Parse(xml); }
-        catch (Exception ex) { throw new EvtxRecordException("XML invalido: " + ex.Message); }
+        catch (Exception ex) { throw new EvtxRecordException("XML invalido: " + ex.Message, ex); }
         var levelDisplayName = string.IsNullOrEmpty(parsed.LevelDisplayName)
             ? EventLevel.DisplayName(parsed.Level)
             : parsed.LevelDisplayName;
@@ -160,7 +200,7 @@ public sealed class EvtxReader
             OpcodeDisplayName = parsed.OpcodeDisplayName,
             TaskDisplayName = parsed.TaskDisplayName,
             Xml = xml,
-            Message = TryFormatMessage(eventHandle, parsed.ProviderName)
+            Message = TryFormatMessage(eventHandle, parsed.ProviderName, publisherMetadata)
         };
     }
 
@@ -192,43 +232,101 @@ public sealed class EvtxReader
         }
     }
 
-    private static string? TryFormatMessage(IntPtr eventHandle, string provider)
+    private static string? TryFormatMessage(
+        IntPtr eventHandle,
+        string provider,
+        PublisherMetadataCache publisherMetadata)
     {
         if (string.IsNullOrEmpty(provider))
             return null;
         try
         {
-            var pubMeta = NativeWevtapi.EvtOpenPublisherMetadata(
-                IntPtr.Zero, provider, null, 0, 0);
-            if (pubMeta == IntPtr.Zero)
+            var metadataHandle = publisherMetadata.Get(provider);
+            if (metadataHandle == IntPtr.Zero)
                 return null;
-            try
-            {
-                NativeWevtapi.EvtFormatMessage(pubMeta, eventHandle, 0, 0, IntPtr.Zero,
-                    NativeWevtapi.EvtFormatMessageEvent, 0, null, out uint needed);
-                if (needed == 0)
-                    return null;
-                var buf = new char[needed];
-                if (NativeWevtapi.EvtFormatMessage(pubMeta, eventHandle, 0, 0, IntPtr.Zero,
-                        NativeWevtapi.EvtFormatMessageEvent, (uint)buf.Length, buf, out _))
-                {
-                    int len = (int)needed - 1;
-                    return len <= 0 ? null : new string(buf, 0, len);
-                }
+
+            NativeWevtapi.EvtFormatMessage(metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
+                NativeWevtapi.EvtFormatMessageEvent, 0, null, out uint needed);
+            if (needed == 0)
                 return null;
-            }
-            finally
+            var buffer = new char[needed];
+            if (NativeWevtapi.EvtFormatMessage(
+                    metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
+                    NativeWevtapi.EvtFormatMessageEvent,
+                    (uint)buffer.Length, buffer, out _))
             {
-                NativeWevtapi.EvtClose(pubMeta);
+                var length = checked((int)needed) - 1;
+                return length <= 0 ? null : new string(buffer, 0, length);
             }
-        }
-        catch
-        {
-            // Publisher metadata pode nao estar disponivel (log exportado de outra maquina).
             return null;
         }
+        catch (Exception ex)
+        {
+            // Publisher metadata pode nao estar disponivel (log exportado de outra maquina).
+            Trace.WriteLine("Mensagem do provider indisponivel: " + ex.Message);
+            return null;
+        }
+    }
+
+    private sealed class PublisherMetadataCache : IDisposable
+    {
+        private const int Capacity = 128;
+        private readonly Dictionary<string, CacheEntry> _entries =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly LinkedList<string> _usage = [];
+
+        public IntPtr Get(string provider)
+        {
+            if (_entries.TryGetValue(provider, out var existing))
+            {
+                _usage.Remove(existing.Node);
+                _usage.AddLast(existing.Node);
+                return existing.Handle;
+            }
+
+            if (_entries.Count >= Capacity)
+                RemoveLeastRecentlyUsed();
+
+            var handle = NativeWevtapi.EvtOpenPublisherMetadata(
+                IntPtr.Zero, provider, null, 0, 0);
+            var node = _usage.AddLast(provider);
+            _entries.Add(provider, new CacheEntry(handle, node));
+            return handle;
+        }
+
+        public void Dispose()
+        {
+            foreach (var entry in _entries.Values)
+            {
+                if (entry.Handle != IntPtr.Zero)
+                    NativeWevtapi.EvtClose(entry.Handle);
+            }
+            _entries.Clear();
+            _usage.Clear();
+        }
+
+        private void RemoveLeastRecentlyUsed()
+        {
+            var node = _usage.First;
+            if (node is null)
+                return;
+
+            _usage.RemoveFirst();
+            if (!_entries.Remove(node.Value, out var entry))
+                return;
+            if (entry.Handle != IntPtr.Zero)
+                NativeWevtapi.EvtClose(entry.Handle);
+        }
+
+        private sealed record CacheEntry(IntPtr Handle, LinkedListNode<string> Node);
     }
 }
 
 public sealed class EvtxReadException(string message) : Exception(message);
-public sealed class EvtxRecordException(string message) : Exception(message);
+public sealed class EvtxRecordException : Exception
+{
+    public EvtxRecordException(string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+    }
+}
