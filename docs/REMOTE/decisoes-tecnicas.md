@@ -75,28 +75,29 @@ Registro de decisoes arquiteturais (ADR-lite). Cada decisao traz contexto, opcoe
 **Decisao:**
 
 - `EnableRowVirtualization=True`, `EnableColumnVirtualization=True`, `VirtualizationMode=Recycling` no DataGrid.
-- Detalhes do evento carregados sob demanda (lazy) ao selecionar linha.
-- Abas Amigavel/XML para evitar formatar 1M mensagens.
+- Somente a pagina visivel e materializada na colecao da UI.
+- Mensagem e XML sao persistidos no cache para filtros e exportacao consistentes.
 
 **Rationale:**
 
 - Virtualizacao so instancia elementos visiveis (~30-50 linhas), nao todos.
 - Recycling reutiliza containers, evitando GC pressure.
-- Lazy formatting evita custo de `EvtFormatMessage` para eventos nunca visualizados.
+- Cache SQLite evita manter a carga completa como objetos .NET.
 
 ---
 
-## D-05 Zero dependencias externas
+## D-05 Dependencias externas limitadas
 
 **Contexto:** manter build "one-shot" sem restore quebrado.
 
-**Decisao:** apenas BCL + System.Text.Json (ja no .NET 10). Sem NuGet externo exceto xUnit para testes.
+**Decisao:** BCL/System.Text.Json, Microsoft.Data.Sqlite para cache local e xUnit para testes.
 
 **Rationale:**
 
 - CSV implementado manualmente com escape RFC4180 (nao usar CsvHelper).
 - JSON via System.Text.Json.
 - MVVM sem framework (RelayCommand proprio, ~20 linhas) em vez de CommunityToolkit.Mvvm.
+- SQLite fornece transacoes, indices e paginacao sem manter 1M eventos em RAM.
 
 ---
 

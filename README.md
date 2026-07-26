@@ -4,7 +4,8 @@ Leitor de arquivos .evtx do Windows (Windows Event Log) com interface grafica pa
 
 ## Estado
 
-Em planejamento/estruturacao. Consulte `docs/REMOTE/` para decisoes tecnicas e arquitetura.
+Aplicacao funcional. A versao atual e definida em `src/EvtxViewer/EvtxViewer.csproj`.
+Consulte `docs/REMOTE/` para decisoes tecnicas e arquitetura.
 
 ## Escopo
 
@@ -13,7 +14,9 @@ Em planejamento/estruturacao. Consulte `docs/REMOTE/` para decisoes tecnicas e a
 - Caixa de detalhes a direita com abas Amigavel e XML
 - Busca e filtro por coluna (ID, severidade, source, busca textual)
 - Contagem de eventos filtrados vs totais
-- Exportacao para CSV e JSON
+- Cache SQLite transacional com paginacao e filtros sobre a carga completa
+- Exportacao do resultado completo para CSV, JSON e XML
+- Leitura dos canais locais do Windows
 
 ## Plataforma
 
@@ -43,19 +46,31 @@ smin_event_viewer/
 ├── README.md                 (este arquivo)
 ├── docs/LOCAL/               (rascunhos, NAO versionado - ver .gitignore)
 ├── docs/REMOTE/              (documentacao tecnica que sobe para o GitLab)
-├── src/                      (codigo fonte - proxima slice)
-├── tests/                    (testes - proxima slice)
+├── src/                      (aplicacao e smoke test)
+├── tests/                    (testes automatizados existentes)
 └── RECOVERY_BACKLOG.md       (itens nao-bloqueantes)
 ```
 
 ## Quickstart
 
-Apos o codigo ser implementado:
+```
+dotnet build smin_event_viewer.sln -c Release
+dotnet test smin_event_viewer.sln -c Release
+dotnet run --project src/EvtxViewer/EvtxViewer.csproj
+dotnet run --project src/EvtxSmokeTest/EvtxSmokeTest.csproj
+dotnet list smin_event_viewer.sln package --vulnerable --include-transitive
+```
+
+Validacoes adicionais de cache, concorrencia e cancelamento podem ser executadas
+por harness externo, sem adicionar arquivos de teste ao repositorio. O resultado e
+registrado no relatorio da rodada.
+
+Para gerar o executavel standalone:
 
 ```
-cd src/EvtxViewer
-dotnet build
-dotnet run
+build.bat win-x64
+build.bat win-arm64
 ```
 
-Para validacao completa por ciclo, veja `docs/LOCAL/working-agreement-dotnet.md`.
+O script le a versao diretamente de `src/EvtxViewer/EvtxViewer.csproj`. A pasta
+`dist/` e artefato local de build e nao deve ser versionada.

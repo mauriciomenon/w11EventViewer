@@ -2,22 +2,26 @@
 
 ## Visao geral
 
-Aplicacao desktop Windows (WPF) em 3 camadas isoladas. A camada Core e pura (testavel em qualquer ambiente); a camada de leitura .evtx usa P/Invoke Win32; a camada App e WPF.
+Aplicacao desktop Windows (WPF) com leitura nativa, cache SQLite e apresentacao WPF.
 
 ```
 +---------------------------------------------------+
 |  App (WPF) - EvtxViewer.App                       |
-|  MainWindow.xaml, ViewModels, Services            |
+|  MainWindow.xaml, ViewModels, Core e Storage      |
 +--------------------------+------------------------+
                            | (data binding / commands)
 +--------------------------v------------------------+
 |  Apresentacao - ViewModels                        |
-|  MainViewModel: filtros, sorting, selecao         |
-|  Colecao virtual com ICollectionView              |
+|  MainViewModel: geracoes, filtros e paginacao     |
 +--------------------------+------------------------+
                            | (EventRecord DTOs)
 +--------------------------v------------------------+
-|  Core - EvtxCore                                  |
+|  Storage - SQLite                                 |
+|  staging, publicacao atomica, filtros e paginas   |
++--------------------------+------------------------+
+                           |
++--------------------------v------------------------+
+|  Core e Reader                                    |
 |  EvtxReader (wevtapi P/Invoke)                    |
 |  EventRecord, EventLevel, EventFilter             |
 |  ExportService (CSV, JSON)                        |
@@ -28,11 +32,11 @@ Aplicacao desktop Windows (WPF) em 3 camadas isoladas. A camada Core e pura (tes
 
 ### Core (EvtxCore)
 
-Pura, sem dependencias de Windows/UI. Testavel em qualquer lugar.
+Logica de modelos, filtros, parse de XML e exportacao sem dependencia de UI.
 
-- `Models/EventRecord.cs` - DTO: RecordId, TimeCreated, Id, LevelDisplayName, ProviderName, MachineName, Message (lazy), Xml (lazy), Properties.
+- `Models/EventRecord.cs` - DTO completo do evento, incluindo campos nativos, mensagem e XML.
 - `Models/EventLevel.cs` - enum Critical/Error/Warning/Information/Verbose + mapa de valores numericos do Windows.
-- `Filtering/EventFilter.cs` - predicados combinaveis: busca textual, levels, providerName, id, intervalo de datas. Retorna (matched, total).
+- `Core/EventFilter.cs` - predicados combinaveis: busca textual, levels, provider, ID e intervalo de datas.
 - `Export/ExportService.cs` - ToCsv (escape RFC4180), ToJson (System.Text.Json indentado).
 
 ### Reader (EvtxReader)
@@ -40,7 +44,17 @@ Pura, sem dependencias de Windows/UI. Testavel em qualquer lugar.
 Windows-specific via P/Invoke.
 
 - `Native/NativeWevtapi.cs` - assinaturas P/Invoke: EvtQuery, EvtNext, EvtFormatMessage, EvtRender, EvtClose, EvtSeek. Constantes.
-- `EvtxReader.cs` - QueryAll(path, cancelToken): EvtQuery cria cursor, EvtNext pagina (batch=512) em Task.Run. Render XML + format message por evento (lazy via closure). Pula eventos individuais corrompidos sem abortar lote.
+- `EvtxReader.cs` - leitura streaming em lotes de 256. Fecha todos os handles em cancelamento/erro e reutiliza metadata de cada provider durante a carga.
+
+### Storage (EventCache)
+
+- Cada carga escreve em uma geracao de staging.
+- Apenas `CompleteLoad` publica a geracao para cache-hit.
+- Cargas canceladas ou substituidas nao contaminam a geracao publicada.
+- Staging usa owner, heartbeat e lease de 6 horas; manutencao a cada 30 minutos remove abandono expirado.
+- Leituras usam conexoes dedicadas, snapshot WAL e cancelamento nativo do SQLite.
+- Contagem, filtros, EventIDs, paginacao e exportacao usam a mesma consulta sobre a carga completa.
+- Arquivos usam tamanho e data de modificacao como versao de origem; canais ao vivo sempre sao relidos.
 
 ### App (EvtxViewer)
 
@@ -49,27 +63,25 @@ WPF, MVVM sem framework.
 - `App.xaml(.cs)` - startup, DI basica (se necessario) ou instanciacao direta.
 - `ViewModels/ViewModelBase.cs` - INotifyPropertyChanged.
 - `ViewModels/RelayCommand.cs` - ICommand (~20 linhas).
-- `ViewModels/MainViewModel.cs` - ObservableCollection<EventRecord>, ICollectionView com Filter+Sort, propriedades de contagem, comandos.
+- `ViewModels/LogTreeFactory.cs` - configuracao da arvore e filtros predefinidos.
+- `ViewModels/MainViewModel.cs` - coordena geracoes cancelaveis de carga/consulta, pagina filtrada, contagens e exportacao.
 - `Views/MainWindow.xaml` - layout DockPanel + GridSplitter.
-- `Controls/ColumnPickerPopup.xaml` - checklist de colunas visiveis.
-- `Services/DialogService.cs` - wrappers de OpenFileDialog/SaveFileDialog.
 
 ## Fluxo de dados (abrir -> filtrar -> ver)
 
 1. Usuario clica Abrir -> OpenFileDialog (.evtx).
-2. `EvtxReader.QueryAll(path, token)` roda em `Task.Run` (UI nao trava).
-3. Eventos entram em `ObservableCollection`; status bar mostra progresso.
-4. Cada EventRecord e lazy em Message/Xml - so renderiza quando linha e selecionada.
-5. `ICollectionView.Filter` aplica predicado -> DataGrid mostra apenas matching.
-6. Status bar atualiza contagem filtrada vs total.
-7. Clique no header de coluna -> toggle sort asc/desc (ordem estavel).
-8. Selecionar linha -> SelectedEvent populado -> caixa direita (abas) populada sob demanda.
+2. `EvtxReader.Read(path, token)` roda fora da UI e entrega lotes ao cache.
+3. O cache grava uma geracao de staging e publica apenas uma carga completa.
+4. O filtro SQL calcula total, contagem por ID e primeira pagina sobre toda a geracao.
+5. A UI recebe no maximo 300 registros por pagina e busca as proximas ao rolar.
+6. Exportacao enumera o resultado completo fora da UI e troca o arquivo temporario de forma atomica.
+7. Selecionar linha popula a caixa direita com os campos ja persistidos.
 
 ## Filtros suportados
 
 - Por ID: exato ou lista (ex: 7103).
 - Por severidade: multi-selecao (Critical/Error/Warning/Information/Verbose).
-- Por source/provider: texto livre com autocomplete.
+- Por source/provider: lista textual separada por virgula ou ponto e virgula.
 - Busca textual: mensagem + XML.
 - Combinaveis: AND de todos os ativos.
 
@@ -77,7 +89,7 @@ WPF, MVVM sem framework.
 
 ```
 smin_event_viewer/
-├── EvtxViewer.sln
+├── smin_event_viewer.sln
 ├── src/EvtxViewer/
 │   ├── EvtxViewer.csproj          (net10.0-windows, UseWPF)
 │   ├── App.xaml / App.xaml.cs
@@ -89,22 +101,22 @@ smin_event_viewer/
 │   │   ├── EvtxReader.cs
 │   │   ├── EventFilter.cs
 │   │   └── ExportService.cs
+│   ├── Storage/
+│   │   ├── EventCache.cs
+│   │   └── EventCacheQuery.cs
 │   ├── ViewModels/
 │   │   ├── ViewModelBase.cs
 │   │   ├── RelayCommand.cs
+│   │   ├── LogTreeFactory.cs
 │   │   └── MainViewModel.cs
 │   ├── Views/
-│   │   ├── MainWindow.xaml
-│   │   └── MainWindow.xaml.cs
-│   ├── Controls/
-│   │   └── ColumnPickerPopup.xaml
-│   └── Services/
-│       └── DialogService.cs
+│   │   ├── MainWindow.xaml / MainWindow.xaml.cs
+│   │   └── FiltersHelpWindow.xaml / FiltersHelpWindow.xaml.cs
 └── tests/EvtxViewer.Tests/
     ├── EvtxViewer.Tests.csproj
     ├── EventFilterTests.cs
-    ├── ExportServiceTests.cs
-    └── EvtxReaderIntegrationTests.cs
+    ├── EventLevelTests.cs
+    └── ExportServiceTests.cs
 ```
 
 ## Layout da tela (referencia)

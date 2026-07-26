@@ -16,6 +16,11 @@ Regra: registrar aqui tudo que nao for correcao de risco real durante um ciclo, 
 | RB-003 | Adicionar BenchmarkDotNet para validar performance 1M+ eventos | confirmar RNF-02 | M | estagio final |
 | RB-004 | Smoke test E2E automatizado da UI (abrir .evtx de teste) | cobertura final | M | estagio final |
 | RB-005 | Pre-commit hooks (gitleaks, dotnet format --verify) | prevenir commits sujos | S | futuro |
+| RB-006 | Autocomplete de providers presentes no resultado | requisito de usabilidade ainda nao implementado | M | futuro |
+| RB-007 | Restore NuGet em modo locked para todos os projetos | reproducibilidade completa das dependencias transitivas | S | futuro |
+| RB-008 | Smoke runtime do executavel arm64 em Windows arm64 real | o artefato foi validado como PE ARM64, mas nao executado nesta maquina x64 | S | pendente |
+| RB-009 | Quota fisica por bytes/eventos para o cache SQLite | uma unica carga muito grande ainda pode elevar o pico do arquivo | M | futuro |
+| RB-010 | Separar coordenadores de carga, consulta e export do MainViewModel | reduzir tamanho e acoplamento sem alterar bindings/layout | L | futuro |
 
 ## Como adicionar itens
 

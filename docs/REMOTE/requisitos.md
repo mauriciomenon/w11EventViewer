@@ -22,7 +22,7 @@
 - Busca textual (na mensagem e no XML).
 - Filtro por ID (exato ou lista, ex: 7103).
 - Filtro por severidade (Critical, Error, Warning, Information, VerVerbose; multi-selecao).
-- Filtro por source/provider (texto livre com autocomplete dos presentes).
+- Filtro por source/provider (texto livre; autocomplete registrado no backlog).
 - Filtros combinaveis (AND).
 - Botao limpar filtros.
 
@@ -48,7 +48,7 @@
 ### RNF-02 Desempenho
 - Suportar arquivos com 1M+ eventos sem travar a UI.
 - Virtualizacao de DataGrid (so instanciar linhas visiveis).
-- Carregamento lazy de mensagem/XML (formatar apenas sob demanda).
+- Leitura streaming em lotes, cache em disco e paginacao da colecao visual.
 
 ### RNF-03 Confiabilidade
 - `dotnet build` com 0 warnings.
@@ -57,7 +57,7 @@
 
 ### RNF-04 Manutenibilidade
 - Arquitetura em camadas (Core pura + App/UI separados).
-- Zero dependencias externas (apenas BCL + System.Text.Json).
+- Dependencias externas limitadas a SQLite no app e xUnit nos testes.
 - Codigo segui .editorconfig e dotnet format.
 
 ### RNF-05 Seguranca
