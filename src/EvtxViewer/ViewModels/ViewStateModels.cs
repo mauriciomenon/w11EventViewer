@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using EvtxViewer.Core;
 using EvtxViewer.Models;
 
 namespace EvtxViewer.ViewModels;
@@ -47,7 +48,9 @@ public sealed class LogNode : ViewModelBase
         bool isDynamic = false,
         string? customQuery = null,
         string? filterIds = null,
-        string? description = null)
+        string? description = null,
+        string? systemKey = null,
+        LogNodeAction? action = null)
     {
         Name = name;
         ChannelName = channelName;
@@ -56,7 +59,20 @@ public sealed class LogNode : ViewModelBase
         CustomQuery = customQuery;
         FilterIds = filterIds;
         Description = description;
+        SystemKey = systemKey;
+        Action = action ?? (isGroup ? LogNodeAction.Group : LogNodeAction.LoadChannel);
     }
+
+    internal LogNode(
+        string name,
+        AnalysisPresetSelection preset,
+        string channelName,
+        string? filterIds,
+        string description,
+        string systemKey)
+        : this(name, channelName, filterIds: filterIds, description: description,
+            systemKey: systemKey, action: LogNodeAction.ApplyAnalysisSelection) =>
+        Preset = preset;
 
     public string Name { get; }
     public string? ChannelName { get; }
@@ -65,6 +81,9 @@ public sealed class LogNode : ViewModelBase
     public string? CustomQuery { get; }
     public string? FilterIds { get; }
     public string? Description { get; }
+    public string? SystemKey { get; }
+    public LogNodeAction Action { get; }
+    internal AnalysisPresetSelection? Preset { get; }
 
     public string ToolTipText =>
         string.IsNullOrEmpty(Description)
@@ -81,6 +100,14 @@ public sealed class LogNode : ViewModelBase
         get => _isExpanded;
         set => Set(ref _isExpanded, value);
     }
+}
+
+public enum LogNodeAction
+{
+    Group,
+    LoadChannel,
+    ApplyAnalysisSelection,
+    Informational
 }
 
 public sealed class LoadRequest
