@@ -120,11 +120,10 @@ internal sealed class EventExportCoordinator(
             _state = ExportState.Running;
         }
 
-        setStatus(runningStatus);
-        stateChanged();
         return RunAsync(
             generation,
             cancellation,
+            runningStatus,
             export,
             successStatus,
             successLog,
@@ -135,6 +134,7 @@ internal sealed class EventExportCoordinator(
     private async Task RunAsync(
         long generation,
         CancellationTokenSource cancellation,
+        string runningStatus,
         Func<CancellationToken, Task<int>> export,
         Func<int, string> successStatus,
         Func<int, string> successLog,
@@ -143,6 +143,8 @@ internal sealed class EventExportCoordinator(
     {
         try
         {
+            setStatus(runningStatus);
+            stateChanged();
             var count = await export(cancellation.Token).ConfigureAwait(false);
             await PublishAsync(generation, cancellation, () =>
             {
@@ -196,25 +198,36 @@ internal sealed class EventExportCoordinator(
         long generation,
         CancellationTokenSource cancellation)
     {
+        var wasCurrent = false;
+        var wasCancellationRequested = false;
+        lock (_sync)
+        {
+            if (IsCurrent(generation, cancellation))
+            {
+                wasCancellationRequested =
+                    _state == ExportState.CancellationRequested;
+                _cancellation = null;
+                _state = ExportState.Idle;
+                wasCurrent = true;
+            }
+        }
+
         try
         {
+            if (!wasCurrent)
+                return;
+
             await invokeOnUiAsync(() =>
             {
-                var changed = false;
-                lock (_sync)
+                if (wasCancellationRequested)
                 {
-                    if (IsCurrent(generation, cancellation))
+                    lock (_sync)
                     {
-                        if (_state == ExportState.CancellationRequested)
+                        if (generation == _generation)
                             setStatus("Exportacao cancelada.");
-                        _cancellation = null;
-                        _state = ExportState.Idle;
-                        changed = true;
                     }
                 }
-
-                if (changed)
-                    stateChanged();
+                stateChanged();
             }).ConfigureAwait(false);
         }
         finally
