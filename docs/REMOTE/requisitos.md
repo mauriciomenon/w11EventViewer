@@ -49,8 +49,13 @@
 - Suportar arquivos com 1M+ eventos sem travar a UI.
 - Virtualizacao de DataGrid (so instanciar linhas visiveis).
 - Leitura streaming em lotes, cache em disco e paginacao da colecao visual.
-- Validacao externa com 1M eventos: 23.704 eventos/s, pico de 72,37 MiB de RAM,
-  primeira pagina em 12,46 ms e contagem completa em 120 ms.
+- Validacao externa do caminho nativo com exatamente 1.000.000 de decodificacoes
+  por `EvtxReader` e confirmacao de 1.000.000 em `EventCache.Count`: carga em
+  580,737 s (1.721,95 eventos/s), pico de working set de 75,520 MiB, primeira
+  pagina em 4,111 ms, contagem sem filtro em 134,859 ms e cache de 1,827 GiB.
+- Riscos medidos nesta rodada: busca textual nao indexada em 3,963 s e 28,627 GiB
+  de alocacoes gerenciadas acumuladas. `EventLoadService` nao foi executado;
+  esta e uma limitacao de cobertura da medicao, nao uma falha observada.
 
 ### RNF-03 Confiabilidade
 - `dotnet build` com 0 warnings.
