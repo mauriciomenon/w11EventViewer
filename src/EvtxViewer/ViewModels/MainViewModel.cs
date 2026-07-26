@@ -5,7 +5,6 @@ using System.IO;
 using System.Reflection;
 using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Threading;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
 using EvtxViewer.Services;
@@ -49,18 +48,11 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     private bool _queryInProgress;
     private bool _isExporting;
     private bool _disposed;
-    private bool _updatingFilters;
-    private readonly DispatcherTimer _searchDebounce = new()
-    {
-        Interval = TimeSpan.FromMilliseconds(300),
-        IsEnabled = false
-    };
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
 
     private CacheLoad? _currentCacheLoad;
     private bool _currentLoadComplete;
-    private string? _appliedPresetFilterIds;
     private int _bufferedCount;
     private int _matchedCount;
     private bool _hasMoreToLoad;
@@ -75,18 +67,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     public bool HasMoreToLoad => _hasMoreToLoad;
 
     private EventRecord? _selectedEvent;
-    private string _searchText = string.Empty;
-    private string _excludeText = string.Empty;
-    private string _idFilterText = string.Empty;
-    private string _excludeIdFilterText = string.Empty;
-    private string _providerFilterText = string.Empty;
-    private int _minOccurrences;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
     private string _filterDescription = "sem filtro";
     private bool _isLoading;
     private int _progress;
-    private bool _criticalChecked = true, _errorChecked = true, _warningChecked = true,
-                 _infoChecked = true, _verboseChecked = true;
     private bool _autoApplyFilter = true;
     private LogNode? _selectedLog;
 
@@ -94,25 +78,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICollectionView EventsView { get; }
     public ObservableCollection<LogNode> LogTree { get; } = [];
     public ObservableCollection<string> LogMessages { get; } = [];
-    public ObservableCollection<SeverityToggle> SeverityToggles { get; }
+    public EventFilterViewModel Filters { get; }
 
     public EventRecord? SelectedEvent { get => _selectedEvent; set => Set(ref _selectedEvent, value); }
     public LogNode? SelectedLog { get => _selectedLog; set => Set(ref _selectedLog, value); }
-
-    public string SearchText
-    {
-        get => _searchText;
-        set { if (Set(ref _searchText, value)) ScheduleFilterRefresh(); }
-    }
-    public string ExcludeText
-    {
-        get => _excludeText;
-        set { if (Set(ref _excludeText, value)) ScheduleFilterRefresh(); }
-    }
-    public string IdFilterText { get => _idFilterText; set { if (Set(ref _idFilterText, value)) ScheduleFilterRefresh(); } }
-    public string ExcludeIdFilterText { get => _excludeIdFilterText; set { if (Set(ref _excludeIdFilterText, value)) ScheduleFilterRefresh(); } }
-    public string ProviderFilterText { get => _providerFilterText; set { if (Set(ref _providerFilterText, value)) ScheduleFilterRefresh(); } }
-    public int MinOccurrences { get => _minOccurrences; set { if (Set(ref _minOccurrences, value)) ScheduleFilterRefresh(); } }
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
@@ -140,9 +109,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICommand OpenChannelCommand { get; }
     public ICommand LoadLocalCommand { get; }
     public ICommand RefreshCommand { get; }
-    public ICommand ApplyFilterCommand { get; }
-    public ICommand ClearFilterCommand { get; }
-    public ICommand UndoFilterCommand { get; }
     public ICommand FilterByIdCommand { get; }
     public ICommand ExportCsvCommand { get; }
     public ICommand ExportJsonCommand { get; }
@@ -160,7 +126,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         _queryService = new EventQueryService(_cache);
         EventsView = CollectionViewSource.GetDefaultView(Events);
 
-        _searchDebounce.Tick += (_, _) => { _searchDebounce.IsEnabled = false; RefreshFilter(); };
+        Filters = new EventFilterViewModel(RefreshFilter, ShouldAutoApply);
 
         var asm = Assembly.GetExecutingAssembly();
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
@@ -170,23 +136,15 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         var probe = File.Exists(exePath) ? exePath : AppContext.BaseDirectory;
         BuildDate = File.GetLastWriteTimeUtc(probe).ToString("yyyy-MM-dd");
 
-        SeverityToggles =
-        [
-            new(EventSeverity.Critical,   true,  _ => { _criticalChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
-            new(EventSeverity.Error,      true,  _ => { _errorChecked   = _; if (ShouldAutoApply()) RefreshFilter(); }),
-            new(EventSeverity.Warning,    true,  _ => { _warningChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
-            new(EventSeverity.Information,true,  _ => { _infoChecked    = _; if (ShouldAutoApply()) RefreshFilter(); }),
-            new(EventSeverity.Verbose,    true,  _ => { _verboseChecked = _; if (ShouldAutoApply()) RefreshFilter(); }),
-        ];
-
         OpenCommand = new RelayCommand(_ => OpenFile());
         OpenChannelCommand = new RelayCommand(OpenChannelNode);
         LoadLocalCommand = new RelayCommand(_ => LoadLocalMachine());
         RefreshCommand = new RelayCommand(_ => ReloadLast(), _ => _lastLoad != null && !IsLoading);
-        ApplyFilterCommand = new RelayCommand(_ => RefreshFilter());
-        ClearFilterCommand = new RelayCommand(_ => ClearFilter());
-        UndoFilterCommand = new RelayCommand(_ => UndoFilter(), _ => _undoSnapshot != null);
-        FilterByIdCommand = new RelayCommand(p => FilterById(p));
+        FilterByIdCommand = new RelayCommand(p =>
+        {
+            if (p is EventIdCount eventId)
+                Filters.FilterById(eventId);
+        });
         ExportCsvCommand = new RelayCommand(_ => Export(".csv"), _ => CanExport());
         ExportJsonCommand = new RelayCommand(_ => Export(".json"), _ => CanExport());
         ExportXmlCommand = new RelayCommand(_ => Export(".xml"), _ => CanExport());
@@ -302,7 +260,9 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         bool forceReload = false)
     {
         ThrowIfDisposed();
-        ApplyPresetFilter(request.FilterIds);
+        if (!string.IsNullOrWhiteSpace(request.FilterIds))
+            Log("Filtro personalizado aplicado: " + request.FilterIds);
+        Filters.ApplyPreset(request.FilterIds);
 
         var previousTask = _activeLoadTask;
         ++_exportGeneration;
@@ -546,32 +506,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             req.Source, req, forceReload: true);
     }
 
-    private EventFilter BuildFilter()
-    {
-        var sevs = new HashSet<EventSeverity>();
-        if (_criticalChecked) sevs.Add(EventSeverity.Critical);
-        if (_errorChecked) sevs.Add(EventSeverity.Error);
-        if (_warningChecked) sevs.Add(EventSeverity.Warning);
-        if (_infoChecked) sevs.Add(EventSeverity.Information);
-        if (_verboseChecked) sevs.Add(EventSeverity.Verbose);
-
-        HashSet<string>? providers = null;
-        if (!string.IsNullOrWhiteSpace(_providerFilterText))
-            providers = _providerFilterText.Split(',', ';')
-                .Select(s => s.Trim()).Where(s => s.Length > 0)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return new EventFilter
-        {
-            SearchText = _searchText ?? string.Empty,
-            ExcludeText = _excludeText ?? string.Empty,
-            EventIds = EventFilter.ParseIds(_idFilterText),
-            ExcludeEventIds = EventFilter.ParseIds(_excludeIdFilterText),
-            Severities = sevs.Count == EventLevel.AllSeverities.Count ? null : sevs,
-            Providers = providers
-        };
-    }
-
     /// <summary>Caixa lateral: EventIDs presentes no resultado filtrado completo.</summary>
     public ObservableCollection<EventIdCount> VisibleEventIds { get; } = [];
 
@@ -616,8 +550,8 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         var queryGeneration = ++_queryGeneration;
         var loadGeneration = _loadGeneration;
-        var filter = BuildFilter();
-        var minOccurrences = _minOccurrences;
+        var filter = Filters.BuildFilter();
+        var minOccurrences = Filters.MinOccurrences;
         var cursor = reset ? null : _pageCursor;
         var sort = _sort;
 
@@ -726,16 +660,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
     }
 
-    private bool ShouldAutoApply() =>
-        _autoApplyFilter && !_updatingFilters && !_disposed;
-
-    private void ScheduleFilterRefresh()
-    {
-        if (!ShouldAutoApply())
-            return;
-        _searchDebounce.Stop();
-        _searchDebounce.Start();
-    }
+    private bool ShouldAutoApply() => _autoApplyFilter && !_disposed;
 
     private bool CanExport() =>
         !_disposed && !_isExporting && _currentLoadComplete && _currentCacheLoad is not null;
@@ -779,34 +704,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
         var file = new FileInfo(request.Source);
         return $"{file.Length}:{file.LastWriteTimeUtc.Ticks}";
-    }
-
-    private void ApplyPresetFilter(string? filterIds)
-    {
-        _updatingFilters = true;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(filterIds))
-            {
-                _idFilterText = filterIds;
-                _appliedPresetFilterIds = filterIds;
-                OnPropertyChanged(nameof(IdFilterText));
-                Log("Filtro personalizado aplicado: " + filterIds);
-            }
-            else
-            {
-                if (_appliedPresetFilterIds == _idFilterText)
-                {
-                    _idFilterText = string.Empty;
-                    OnPropertyChanged(nameof(IdFilterText));
-                }
-                _appliedPresetFilterIds = null;
-            }
-        }
-        finally
-        {
-            _updatingFilters = false;
-        }
     }
 
     private void SetBufferedCount(int value)
@@ -855,90 +752,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
-    private void ClearFilter()
-    {
-        _updatingFilters = true;
-        try
-        {
-            _searchDebounce.IsEnabled = false;
-            _searchText = string.Empty; _excludeText = string.Empty;
-            _idFilterText = string.Empty; _excludeIdFilterText = string.Empty; _providerFilterText = string.Empty;
-            _minOccurrences = 0;
-            _appliedPresetFilterIds = null;
-            OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-            OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText)); OnPropertyChanged(nameof(ProviderFilterText));
-            OnPropertyChanged(nameof(MinOccurrences));
-            foreach (var toggle in SeverityToggles)
-                toggle.IsChecked = true;
-            _criticalChecked = _errorChecked = _warningChecked = _infoChecked = _verboseChecked = true;
-        }
-        finally
-        {
-            _updatingFilters = false;
-        }
-        _undoSnapshot = null;
-        CommandManager.InvalidateRequerySuggested();
-        RefreshFilter();
-    }
-
-    /// <summary>Snapshot dos filtros para permitir "Desfazer" (ex: apos clicar num ID).</summary>
-    private FilterSnapshot? _undoSnapshot;
-
-    /// <summary>Salva estado atual dos filtros para permitir desfazer.</summary>
-    private void SnapshotForUndo()
-    {
-        _undoSnapshot = new FilterSnapshot
-        {
-            SearchText = _searchText,
-            ExcludeText = _excludeText,
-            IdFilterText = _idFilterText,
-            ExcludeIdFilterText = _excludeIdFilterText,
-            ProviderFilterText = _providerFilterText,
-            MinOccurrences = _minOccurrences,
-            SeverityToggles = SeverityToggles.Select(t => t.IsChecked).ToArray()
-        };
-        CommandManager.InvalidateRequerySuggested();
-    }
-
-    /// <summary>Restaura o estado anterior dos filtros (botao Desfazer).</summary>
-    private void UndoFilter()
-    {
-        if (_undoSnapshot is null) return;
-        var s = _undoSnapshot;
-        _updatingFilters = true;
-        try
-        {
-            _searchDebounce.IsEnabled = false;
-            _searchText = s.SearchText; _excludeText = s.ExcludeText;
-            _idFilterText = s.IdFilterText; _excludeIdFilterText = s.ExcludeIdFilterText;
-            _providerFilterText = s.ProviderFilterText;
-            _minOccurrences = s.MinOccurrences;
-            _appliedPresetFilterIds = null;
-            OnPropertyChanged(nameof(SearchText)); OnPropertyChanged(nameof(ExcludeText));
-            OnPropertyChanged(nameof(IdFilterText)); OnPropertyChanged(nameof(ExcludeIdFilterText));
-            OnPropertyChanged(nameof(ProviderFilterText)); OnPropertyChanged(nameof(MinOccurrences));
-            for (var i = 0; i < SeverityToggles.Count && i < s.SeverityToggles.Length; i++)
-                SeverityToggles[i].IsChecked = s.SeverityToggles[i];
-        }
-        finally
-        {
-            _updatingFilters = false;
-        }
-        _undoSnapshot = null;
-        CommandManager.InvalidateRequerySuggested();
-        RefreshFilter();
-    }
-
-    /// <summary>Clica num EventID da caixa lateral: filtra so por ele (snapshot p/ desfazer).</summary>
-    private void FilterById(object? param)
-    {
-        if (param is EventIdCount ec)
-        {
-            SnapshotForUndo();
-            IdFilterText = ec.EventId.ToString();
-        }
-    }
-
     private void Export(string ext)
     {
         if (_currentCacheLoad is not { } load)
@@ -958,7 +771,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         };
         if (dlg.ShowDialog() != true) return;
 
-        StartExport(load, BuildFilter(), _minOccurrences, ext, dlg.FileName);
+        StartExport(load, Filters.BuildFilter(), Filters.MinOccurrences, ext, dlg.FileName);
     }
 
     private void StartExport(
@@ -1083,7 +896,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         StatusText = "Exportando contagem de IDs...";
         CommandManager.InvalidateRequerySuggested();
         _activeExportTask = TrackTask(RunExportIdsAsync(
-            load, BuildFilter(), _minOccurrences, dlg.FileName, generation, cts));
+            load, Filters.BuildFilter(), Filters.MinOccurrences, dlg.FileName, generation, cts));
     }
 
     private async Task RunExportIdsAsync(
@@ -1184,7 +997,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                 return _disposeTask;
 
             _disposed = true;
-            _searchDebounce.Stop();
+            Filters.Dispose();
             AdminElevationRequested = null;
 
             Task[] tasks;

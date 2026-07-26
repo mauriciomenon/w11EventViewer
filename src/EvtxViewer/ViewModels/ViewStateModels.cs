@@ -113,5 +113,5 @@ internal sealed class FilterSnapshot
     public string ExcludeIdFilterText { get; init; } = string.Empty;
     public string ProviderFilterText { get; init; } = string.Empty;
     public int MinOccurrences { get; init; }
-    public bool[] SeverityToggles { get; init; } = [];
+    public bool[] Severities { get; init; } = [];
 }

@@ -28,8 +28,8 @@
                 <MenuItem Header="Sai_r" Click="OnExit"/>
             </MenuItem>
             <MenuItem Header="_Exibir">
-                <MenuItem Header="_Aplicar filtro" Command="{Binding ApplyFilterCommand}"/>
-                <MenuItem Header="_Limpar filtro" Command="{Binding ClearFilterCommand}"/>
+                <MenuItem Header="_Aplicar filtro" Command="{Binding Filters.ApplyCommand}"/>
+                <MenuItem Header="_Limpar filtro" Command="{Binding Filters.ClearCommand}"/>
             </MenuItem>
             <MenuItem Header="_Ajuda">
                 <MenuItem Header="_Sobre" Command="{Binding ShowAboutCommand}"/>
@@ -119,7 +119,7 @@
                 <DockPanel Grid.Row="2">
                     <DockPanel DockPanel.Dock="Top" Background="#F0F0F0">
                         <Button DockPanel.Dock="Right" Content="↶" Padding="6,1" Margin="4,0"
-                                Command="{Binding UndoFilterCommand}" ToolTip="Desfazer filtro de ID"
+                                Command="{Binding Filters.UndoCommand}" ToolTip="Desfazer filtro de ID"
                                 FontSize="14" VerticalAlignment="Center"/>
                         <TextBlock Text="IDs filtrados" FontWeight="Bold" Padding="6,4" VerticalAlignment="Center"/>
                         <TextBlock Text="clique 2x p/ filtrar" FontSize="10" Opacity="0.6" Padding="2,0" VerticalAlignment="Center"/>
@@ -173,32 +173,32 @@
                             <!-- Linha 0 -->
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="Buscar:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="0" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                     Text="{Binding Filters.SearchText, UpdateSourceTrigger=PropertyChanged}"/>
                             <TextBlock Grid.Row="0" Grid.Column="3" Text="Não contém:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="0" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding ExcludeText, UpdateSourceTrigger=PropertyChanged}"
+                                     Text="{Binding Filters.ExcludeText, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Exclui eventos cuja mensagem/source/XML contenham este texto"/>
                             <!-- Linha 1 -->
                             <TextBlock Grid.Row="1" Grid.Column="0" Text="ID(s):" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="1" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding IdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                     Text="{Binding Filters.IdFilterText, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Ex: 7103 ou 7103,4624"/>
                             <TextBlock Grid.Row="1" Grid.Column="3" Text="Source:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="1" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                                     Text="{Binding Filters.ProviderFilterText, UpdateSourceTrigger=PropertyChanged}"/>
                             <!-- Linha 2: IDs excluir | Min ocorr. -->
                             <TextBlock Grid.Row="2" Grid.Column="0" Text="IDs excluir:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="2" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding ExcludeIdFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                     Text="{Binding Filters.ExcludeIdFilterText, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="IDs a EXCLUIR (ex: 4624 ou 4624,7103)"/>
                             <TextBlock Grid.Row="2" Grid.Column="3" Text="Min ocorr.:" Margin="0,3" VerticalAlignment="Center"/>
                             <TextBox Grid.Row="2" Grid.Column="4" Margin="0,3" VerticalAlignment="Center"
-                                     Text="{Binding MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
+                                     Text="{Binding Filters.MinOccurrences, UpdateSourceTrigger=PropertyChanged}"
                                      ToolTip="Mostra só EventIDs com ao menos N ocorrencias no total carregado"/>
                             <!-- Linha 3: Severidade -->
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="Severidade:" Margin="0,3" VerticalAlignment="Center"/>
                             <ItemsControl Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="4" Margin="0,3" VerticalAlignment="Center"
-                                          ItemsSource="{Binding SeverityToggles}">
+                                          ItemsSource="{Binding Filters.Severities}">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SeverityToggle}">
@@ -208,10 +208,10 @@
                             </ItemsControl>
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                            <Button Content="Aplicar" Command="{Binding ApplyFilterCommand}" Padding="8,2"/>
-                            <Button Content="Desfazer" Command="{Binding UndoFilterCommand}" Padding="8,2" Margin="6,0,0,0"
+                            <Button Content="Aplicar" Command="{Binding Filters.ApplyCommand}" Padding="8,2"/>
+                            <Button Content="Desfazer" Command="{Binding Filters.UndoCommand}" Padding="8,2" Margin="6,0,0,0"
                                     ToolTip="Restaura os filtros antes do ultimo clique num ID"/>
-                            <Button Content="Limpar" Command="{Binding ClearFilterCommand}" Padding="8,2" Margin="6,0,0,0"/>
+                            <Button Content="Limpar" Command="{Binding Filters.ClearCommand}" Padding="8,2" Margin="6,0,0,0"/>
                             <ToggleButton x:Name="ColumnPickerBtn" Content="Colunas ▾" Padding="8,2" Margin="6,0,0,0"/>
                             <Popup IsOpen="{Binding IsChecked, ElementName=ColumnPickerBtn}"
                                    PlacementTarget="{Binding ElementName=ColumnPickerBtn}" StaysOpen="False" AllowsTransparency="True">
