@@ -9,7 +9,6 @@ using EvtxViewer.Core;
 using EvtxViewer.Models;
 using EvtxViewer.Services;
 using EvtxViewer.Storage;
-using Microsoft.Win32;
 
 namespace EvtxViewer.ViewModels;
 
@@ -28,6 +27,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     private readonly EvtxReader _reader = new();
     private readonly EventCache _cache;
     private readonly EventExportCoordinator _exportCoordinator;
+    private readonly EventDialogService _dialogs = new();
     private readonly EventLoadService _loadService;
     private readonly EventQueryService _queryService;
     private CancellationTokenSource? _loadCts;
@@ -458,13 +458,8 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
     private void OpenFile()
     {
-        var dlg = new OpenFileDialog
-        {
-            Filter = "Windows Event Log (*.evtx)|*.evtx|Todos (*.*)|*.*",
-            Title = "Selecionar arquivo .evtx"
-        };
-        if (dlg.ShowDialog() != true) return;
-        var path = dlg.FileName;
+        var path = _dialogs.SelectEvtxFile();
+        if (path is null) return;
         Log($"Abrindo arquivo: {path}");
         StartLoad(token => _reader.Read(path, token), Path.GetFileName(path),
             new LoadRequest { Kind = LoadKind.File, Source = path });
@@ -754,26 +749,15 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         if (_currentCacheLoad is not { } load)
             return;
 
-        var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
-        var dlg = new SaveFileDialog
-        {
-            Filter = ext switch
-            {
-                ".csv" => "CSV (*.csv)|*.csv",
-                ".json" => "JSON (*.json)|*.json",
-                ".xml" => "XML (*.xml)|*.xml",
-                _ => "Todos (*.*)|*.*"
-            },
-            FileName = $"eventos_filtrados_{stamp}{ext}"
-        };
-        if (dlg.ShowDialog() != true) return;
+        var destination = _dialogs.SelectEventExport(ext);
+        if (destination is null) return;
 
         var snapshot = new EventExportSnapshot(
             load,
             Filters.BuildFilter(),
             Filters.MinOccurrences,
             _sort);
-        TrackTask(_exportCoordinator.StartEventsAsync(snapshot, ext, dlg.FileName));
+        TrackTask(_exportCoordinator.StartEventsAsync(snapshot, ext, destination));
     }
 
     /// <summary>Exporta a contagem de EventIDs do resultado filtrado completo.</summary>
@@ -782,20 +766,15 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         if (_currentCacheLoad is not { } load)
             return;
 
-        var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
-        var dlg = new SaveFileDialog
-        {
-            Filter = "CSV (*.csv)|*.csv",
-            FileName = $"ids_contagem_{stamp}.csv"
-        };
-        if (dlg.ShowDialog() != true) return;
+        var destination = _dialogs.SelectIdExport();
+        if (destination is null) return;
 
         var snapshot = new EventExportSnapshot(
             load,
             Filters.BuildFilter(),
             Filters.MinOccurrences,
             _sort);
-        TrackTask(_exportCoordinator.StartIdsAsync(snapshot, dlg.FileName));
+        TrackTask(_exportCoordinator.StartIdsAsync(snapshot, destination));
     }
 
     private Task TrackTask(Task task)
@@ -872,7 +851,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                   "Leitor de arquivos .evtx e logs do Windows.\n" +
                   "Filtros personalizados, export CSV/JSON, leitura ao vivo da maquina local.\n\n" +
                   "https://gitlab.com/mauricio.menon/smin_event_viewer";
-        System.Windows.MessageBox.Show(msg, "Sobre", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+        _dialogs.ShowAbout(msg);
     }
 
 }
