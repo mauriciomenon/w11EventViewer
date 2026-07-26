@@ -69,7 +69,34 @@ internal static class AnalysisProfileCatalog
             return null;
 
         return Products.FirstOrDefault(product => product.NameAliases.Any(alias =>
-            name.Contains(alias, StringComparison.OrdinalIgnoreCase)));
+            MatchesIdentity(name, alias)));
+    }
+
+    public static bool MatchesIdentity(string name, string alias)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(alias))
+            return false;
+
+        var candidate = name.Trim();
+        var phrase = alias.Trim();
+        for (var start = 0; start <= candidate.Length - phrase.Length;)
+        {
+            var index = candidate.IndexOf(
+                phrase,
+                start,
+                StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+                return false;
+
+            var end = index + phrase.Length;
+            if ((index == 0 || !char.IsLetterOrDigit(candidate[index - 1]))
+                && (end == candidate.Length || !char.IsLetterOrDigit(candidate[end])))
+            {
+                return true;
+            }
+            start = index + 1;
+        }
+        return false;
     }
 
     public static AnalysisPresetSelection? GetSelection(string ruleId)

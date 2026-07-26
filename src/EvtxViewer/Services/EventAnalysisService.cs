@@ -37,10 +37,7 @@ internal sealed class EventAnalysisService
     {
         var query = BuildScopeQuery(currentQuery, scope);
         var signals = _cache.AggregateAnalysisSignals(load, query, cancellationToken);
-        var scopedCount = checked(signals.Sum(signal => signal.Count));
-        var totalCount = scope == AnalysisScope.FullLoad
-            ? scopedCount
-            : _cache.Count(load, cancellationToken: cancellationToken);
+        var scopedCount = 0;
 
         var familyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var productCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -56,6 +53,7 @@ internal sealed class EventAnalysisService
         foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            scopedCount = checked(scopedCount + signal.Count);
             var product = MatchProduct(signal);
             var matchingRules = AnalysisProfileCatalog.Rules
                 .Where(rule => rule.Confidence != AnalysisConfidence.Textual
@@ -105,15 +103,28 @@ internal sealed class EventAnalysisService
             categoryNames,
             cancellationToken);
 
+        var totalCount = scope == AnalysisScope.FullLoad
+            ? scopedCount
+            : _cache.Count(load, cancellationToken: cancellationToken);
+        var families = BuildFamilies(familyCounts, familyRules);
+        cancellationToken.ThrowIfCancellationRequested();
+        var products = BuildProducts(productCounts, productRules);
+        cancellationToken.ThrowIfCancellationRequested();
+        var categories = BuildCategories(categoryCounts, categoryNames, categoryRules);
+        cancellationToken.ThrowIfCancellationRequested();
+        var providers = BuildProviders(signals, cancellationToken);
+        var eventIds = BuildEventIds(signals, cancellationToken);
+        var hours = BuildHours(signals, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         return new EventAnalysisResult(
             totalCount,
             scopedCount,
-            BuildFamilies(familyCounts, familyRules),
-            BuildProducts(productCounts, productRules),
-            BuildCategories(categoryCounts, categoryNames, categoryRules),
-            BuildProviders(signals),
-            BuildEventIds(signals),
-            BuildHours(signals));
+            families,
+            products,
+            categories,
+            providers,
+            eventIds,
+            hours);
     }
 
     private void AddTextualCounts(
@@ -127,37 +138,49 @@ internal sealed class EventAnalysisService
         Dictionary<string, string> categoryNames,
         CancellationToken cancellationToken)
     {
-        foreach (var observed in signals
-                     .Select(signal => new { signal.LogName, signal.Provider })
-                     .Distinct())
+        var observedProviders = new Dictionary<string, HashSet<string>>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var product = MatchProduct(observed.LogName, observed.Provider);
-            if (product is null)
-                continue;
+            if (!observedProviders.TryGetValue(signal.LogName, out var providers))
+            {
+                providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                observedProviders.Add(signal.LogName, providers);
+            }
+            providers.Add(signal.Provider);
+        }
 
-            var textualRules = AnalysisProfileCatalog.Rules
-                .Where(rule => rule.ProductId == product.Id
-                    && rule.Confidence == AnalysisConfidence.Textual)
-                .ToArray();
-            foreach (var rule in textualRules)
+        foreach (var (logName, providers) in observedProviders)
+        {
+            foreach (var provider in providers)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var count = _cache.CountAnalysisTextMatches(
-                    load,
-                    query,
-                    observed.LogName,
-                    observed.Provider,
-                    rule.MessageTerms,
-                    cancellationToken);
-                if (count == 0)
+                var product = MatchProduct(logName, provider);
+                if (product is null)
                     continue;
 
-                Add(categoryCounts, rule.CategoryId, count);
-                categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                AddRule(categoryRules, rule.CategoryId, rule);
-                AddRule(familyRules, rule.FamilyId, rule);
-                AddRule(productRules, product.Id, rule);
+                foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>
+                             rule.ProductId == product.Id
+                             && rule.Confidence == AnalysisConfidence.Textual))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var count = _cache.CountAnalysisTextMatches(
+                        load,
+                        query,
+                        logName,
+                        provider,
+                        rule.MessageTerms,
+                        cancellationToken);
+                    if (count == 0)
+                        continue;
+
+                    Add(categoryCounts, rule.CategoryId, count);
+                    categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
+                    AddRule(categoryRules, rule.CategoryId, rule);
+                    AddRule(familyRules, rule.FamilyId, rule);
+                    AddRule(productRules, product.Id, rule);
+                }
             }
         }
     }
@@ -195,9 +218,8 @@ internal sealed class EventAnalysisService
         }
 
         if (rule.ProviderAliases.Count > 0
-            && !rule.ProviderAliases.Any(alias => signal.Provider.Contains(
-                alias,
-                StringComparison.OrdinalIgnoreCase)))
+            && !rule.ProviderAliases.Any(alias =>
+                AnalysisProfileCatalog.MatchesIdentity(signal.Provider, alias)))
         {
             return false;
         }
@@ -220,9 +242,8 @@ internal sealed class EventAnalysisService
         var productId = AnalysisProfileCatalog.Rules
             .Where(rule => rule.ProductId is not null
                 && string.Equals(rule.ChannelName, logName, StringComparison.OrdinalIgnoreCase)
-                && rule.ProviderAliases.Any(alias => provider.Contains(
-                    alias,
-                    StringComparison.OrdinalIgnoreCase)))
+                && rule.ProviderAliases.Any(alias =>
+                    AnalysisProfileCatalog.MatchesIdentity(provider, alias)))
             .Select(rule => rule.ProductId)
             .Distinct(StringComparer.Ordinal)
             .SingleOrDefault();
@@ -283,50 +304,96 @@ internal sealed class EventAnalysisService
             .ToArray();
 
     private static IReadOnlyList<AnalysisCount> BuildProviders(
-        IReadOnlyList<EventAnalysisSignal> signals) =>
-        signals
-            .GroupBy(signal => signal.Provider, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new AnalysisCount(
-                group.Key,
-                group.Key,
-                checked(group.Sum(signal => signal.Count)),
-                null))
-            .OrderByDescending(item => item.Count)
-            .ThenBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Take(10)
-            .ToArray();
+        IReadOnlyList<EventAnalysisSignal> signals,
+        CancellationToken cancellationToken)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var signal in signals)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Add(counts, signal.Provider, signal.Count);
+        }
+
+        var ranked = new List<AnalysisCount>(counts.Count);
+        foreach (var pair in counts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ranked.Add(new AnalysisCount(pair.Key, pair.Key, pair.Value, null));
+        }
+        Sort(
+            ranked,
+            (left, right) =>
+            {
+                var byCount = right.Count.CompareTo(left.Count);
+                return byCount != 0
+                    ? byCount
+                    : StringComparer.OrdinalIgnoreCase.Compare(left.DisplayName, right.DisplayName);
+            },
+            cancellationToken);
+        return ranked.Count <= 10 ? ranked : ranked.GetRange(0, 10);
+    }
 
     private static IReadOnlyList<AnalysisCount> BuildEventIds(
-        IReadOnlyList<EventAnalysisSignal> signals) =>
-        signals
-            .GroupBy(signal => signal.EventId)
-            .Select(group => new AnalysisCount(
-                group.Key.ToString(CultureInfo.InvariantCulture),
-                group.Key.ToString(CultureInfo.InvariantCulture),
-                checked(group.Sum(signal => signal.Count)),
-                null))
-            .OrderByDescending(item => item.Count)
-            .ThenBy(item => int.Parse(item.Id, CultureInfo.InvariantCulture))
-            .Take(15)
-            .ToArray();
+        IReadOnlyList<EventAnalysisSignal> signals,
+        CancellationToken cancellationToken)
+    {
+        var counts = new Dictionary<int, int>();
+        foreach (var signal in signals)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            counts[signal.EventId] = checked(
+                counts.GetValueOrDefault(signal.EventId) + signal.Count);
+        }
+
+        var ranked = new List<KeyValuePair<int, int>>(counts.Count);
+        foreach (var pair in counts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ranked.Add(pair);
+        }
+        Sort(
+            ranked,
+            (left, right) =>
+            {
+                var byCount = right.Value.CompareTo(left.Value);
+                return byCount != 0 ? byCount : left.Key.CompareTo(right.Key);
+            },
+            cancellationToken);
+
+        var result = new List<AnalysisCount>(Math.Min(ranked.Count, 15));
+        for (var index = 0; index < ranked.Count && index < 15; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var item = ranked[index];
+            var id = item.Key.ToString(CultureInfo.InvariantCulture);
+            result.Add(new AnalysisCount(id, id, item.Value, null));
+        }
+        return result;
+    }
 
     private static IReadOnlyList<AnalysisCount> BuildHours(
-        IReadOnlyList<EventAnalysisSignal> signals)
+        IReadOnlyList<EventAnalysisSignal> signals,
+        CancellationToken cancellationToken)
     {
         var counts = new int[24];
         foreach (var signal in signals)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (signal.Hour is >= 0 and < 24)
                 counts[signal.Hour] = checked(counts[signal.Hour] + signal.Count);
         }
 
-        return Enumerable.Range(0, counts.Length)
-            .Select(hour => new AnalysisCount(
+        var result = new List<AnalysisCount>(counts.Length);
+        for (var hour = 0; hour < counts.Length; hour++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Add(new AnalysisCount(
                 hour.ToString(CultureInfo.InvariantCulture),
                 $"{hour:00}:00",
                 counts[hour],
-                null))
-            .ToArray();
+                null));
+        }
+        return result;
     }
 
     private static AnalysisPresetSelection? BuildSelection(
@@ -369,5 +436,25 @@ internal sealed class EventAnalysisService
             rules.Add(id, positive);
         }
         positive.TryAdd(value.Id, value);
+    }
+
+    private static void Sort<T>(
+        List<T> values,
+        Comparison<T> comparison,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            values.Sort((left, right) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return comparison(left, right);
+            });
+        }
+        catch (InvalidOperationException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 }
