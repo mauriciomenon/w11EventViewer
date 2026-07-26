@@ -7,12 +7,17 @@ Aplicacao desktop Windows (WPF) com leitura nativa, cache SQLite e apresentacao 
 ```
 +---------------------------------------------------+
 |  App (WPF) - EvtxViewer.App                       |
-|  MainWindow.xaml, ViewModels, Core e Storage      |
+|  MainWindow.xaml e ViewModels                     |
 +--------------------------+------------------------+
                            | (data binding / commands)
 +--------------------------v------------------------+
 |  Apresentacao - ViewModels                        |
-|  MainViewModel: geracoes, filtros e paginacao     |
+|  MainViewModel: estado, geracoes e dispatcher     |
++--------------------------+------------------------+
+                           |
++--------------------------v------------------------+
+|  Services                                         |
+|  carga, consulta e export cancelaveis              |
 +--------------------------+------------------------+
                            | (EventRecord DTOs)
 +--------------------------v------------------------+
@@ -37,7 +42,7 @@ Logica de modelos, filtros, parse de XML e exportacao sem dependencia de UI.
 - `Models/EventRecord.cs` - DTO completo do evento, incluindo campos nativos, mensagem e XML.
 - `Models/EventLevel.cs` - enum Critical/Error/Warning/Information/Verbose + mapa de valores numericos do Windows.
 - `Core/EventFilter.cs` - predicados combinaveis: busca textual, levels, provider, ID e intervalo de datas.
-- `Export/ExportService.cs` - ToCsv (escape RFC4180), ToJson (System.Text.Json indentado).
+- `Core/ExportService.cs` - ToCsv (escape RFC4180), ToJson (System.Text.Json indentado).
 
 ### Reader (EvtxReader)
 
@@ -56,6 +61,12 @@ Windows-specific via P/Invoke.
 - Contagem, filtros, EventIDs, paginacao e exportacao usam a mesma consulta sobre a carga completa.
 - Arquivos usam tamanho e data de modificacao como versao de origem; canais ao vivo sempre sao relidos.
 
+### Services
+
+- `EventLoadService.cs` - executa reader e escrita em lotes fora do thread da UI, publica progresso e aborta staging incompleto.
+- `EventQueryService.cs` - pagina, conta e agrega EventIDs sobre uma unica carga e filtro.
+- `CachedEventExporter.cs` - enumera o resultado completo, formata CSV/JSON/XML e troca o arquivo temporario de forma atomica.
+
 ### App (EvtxViewer)
 
 WPF, MVVM sem framework.
@@ -64,7 +75,8 @@ WPF, MVVM sem framework.
 - `ViewModels/ViewModelBase.cs` - INotifyPropertyChanged.
 - `ViewModels/RelayCommand.cs` - ICommand (~20 linhas).
 - `ViewModels/LogTreeFactory.cs` - configuracao da arvore e filtros predefinidos.
-- `ViewModels/MainViewModel.cs` - coordena geracoes cancelaveis de carga/consulta, pagina filtrada, contagens e exportacao.
+- `ViewModels/ViewStateModels.cs` - estado simples usado pelos bindings da tela.
+- `ViewModels/MainViewModel.cs` - mantem estado visual, geracoes cancelaveis e despacho para services.
 - `Views/MainWindow.xaml` - layout DockPanel + GridSplitter.
 
 ## Fluxo de dados (abrir -> filtrar -> ver)
@@ -103,11 +115,17 @@ smin_event_viewer/
 │   │   └── ExportService.cs
 │   ├── Storage/
 │   │   ├── EventCache.cs
-│   │   └── EventCacheQuery.cs
+│   │   ├── EventCacheQuery.cs
+│   │   └── EventCacheLocation.cs
+│   ├── Services/
+│   │   ├── EventLoadService.cs
+│   │   ├── EventQueryService.cs
+│   │   └── CachedEventExporter.cs
 │   ├── ViewModels/
 │   │   ├── ViewModelBase.cs
 │   │   ├── RelayCommand.cs
 │   │   ├── LogTreeFactory.cs
+│   │   ├── ViewStateModels.cs
 │   │   └── MainViewModel.cs
 │   ├── Views/
 │   │   ├── MainWindow.xaml / MainWindow.xaml.cs
