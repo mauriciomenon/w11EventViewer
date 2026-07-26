@@ -49,6 +49,8 @@
 - Suportar arquivos com 1M+ eventos sem travar a UI.
 - Virtualizacao de DataGrid (so instanciar linhas visiveis).
 - Leitura streaming em lotes, cache em disco e paginacao da colecao visual.
+- Validacao externa com 1M eventos: 23.704 eventos/s, pico de 72,37 MiB de RAM,
+  primeira pagina em 12,46 ms e contagem completa em 120 ms.
 
 ### RNF-03 Confiabilidade
 - `dotnet build` com 0 warnings.

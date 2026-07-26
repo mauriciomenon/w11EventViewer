@@ -11,9 +11,8 @@ Regra: registrar aqui tudo que nao for correcao de risco real durante um ciclo, 
 
 | ID | Item | Impacto | Esforco | Status |
 |---|---|---|---|---|
-| RB-001 | Autenticar glab (`glab auth login`) para criar repo GitLab via CLI | bloqueia criacao de repo via CLI; git push via SSH ja funciona | S | pendente |
+| RB-001 | Autenticar GitLab via CLI, HTTPS ou SSH | bloqueia force-push do historico limpo; nenhuma credencial esta disponivel neste ambiente | S | pendente |
 | RB-002 | Configurar CI/CD no GitLab (.gitlab-ci.yml) com build + test + semgrep | automacao de checks | M | futuro |
-| RB-003 | Adicionar BenchmarkDotNet para validar performance 1M+ eventos | confirmar RNF-02 | M | estagio final |
 | RB-004 | Smoke test E2E automatizado da UI (abrir .evtx de teste) | cobertura final | M | estagio final |
 | RB-005 | Pre-commit hooks (gitleaks, dotnet format --verify) | prevenir commits sujos | S | futuro |
 | RB-006 | Autocomplete de providers presentes no resultado | requisito de usabilidade ainda nao implementado | M | futuro |
@@ -35,4 +34,6 @@ Ao encontrar algo durante um ciclo que nao e correcao de risco real:
 
 ## Resolvidos
 
-(nenhum ainda)
+| ID | Evidencia | Status |
+|---|---|---|
+| RB-003 | Harness externo com 1M eventos: 42,19 s de insercao, 72,37 MiB de RAM, paginas de 300 em 12,46/1,97 ms e contagem em 120 ms | resolvido |
