@@ -27,15 +27,13 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
     private readonly EvtxReader _reader = new();
     private readonly EventCache _cache;
-    private readonly CachedEventExporter _exporter;
+    private readonly EventExportCoordinator _exportCoordinator;
     private readonly EventLoadService _loadService;
     private readonly EventQueryService _queryService;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _queryCts;
-    private CancellationTokenSource? _exportCts;
     private Task _activeLoadTask = Task.CompletedTask;
     private Task _activeQueryTask = Task.CompletedTask;
-    private Task _activeExportTask = Task.CompletedTask;
     private Task _channelsLoadTask = Task.CompletedTask;
     private readonly object _tasksSync = new();
     private readonly object _operationSync = new();
@@ -44,9 +42,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     private Task? _disposeTask;
     private long _loadGeneration;
     private long _queryGeneration;
-    private long _exportGeneration;
     private bool _queryInProgress;
-    private bool _isExporting;
     private bool _disposed;
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
@@ -121,7 +117,12 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     public MainViewModel()
     {
         _cache = new EventCache(EventCacheLocation.GetDefaultPath());
-        _exporter = new CachedEventExporter(_cache);
+        _exportCoordinator = new EventExportCoordinator(
+            new CachedEventExporter(_cache),
+            InvokeOnUiAsync,
+            status => StatusText = status,
+            Log,
+            CommandManager.InvalidateRequerySuggested);
         _loadService = new EventLoadService(_cache, Log);
         _queryService = new EventQueryService(_cache);
         EventsView = CollectionViewSource.GetDefaultView(Events);
@@ -151,7 +152,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         ExportIdsCommand = new RelayCommand(_ => ExportIds(), _ => CanExport());
         CancelLoadCommand = new RelayCommand(
             _ => CancelCurrentOperation(),
-            _ => IsLoading || _isExporting);
+            _ => IsLoading || _exportCoordinator.IsRunning);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
 
@@ -265,15 +266,13 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         Filters.ApplyPreset(request.FilterIds);
 
         var previousTask = _activeLoadTask;
-        ++_exportGeneration;
-        _isExporting = false;
+        _exportCoordinator.Supersede();
 
         var cts = new CancellationTokenSource();
         lock (_operationSync)
         {
             _loadCts?.Cancel();
             _queryCts?.Cancel();
-            _exportCts?.Cancel();
             _loadCts = cts;
         }
         var generation = ++_loadGeneration;
@@ -663,7 +662,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
     private bool ShouldAutoApply() => _autoApplyFilter && !_disposed;
 
     private bool CanExport() =>
-        !_disposed && !_isExporting && _currentLoadComplete && _currentCacheLoad is not null;
+        !_disposed
+        && !_exportCoordinator.IsRunning
+        && _currentLoadComplete
+        && _currentCacheLoad is not null;
 
     private void CancelCurrentOperation()
     {
@@ -671,8 +673,8 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         {
             if (IsLoading)
                 _loadCts?.Cancel();
-            else if (_isExporting)
-                _exportCts?.Cancel();
+            else
+                _exportCoordinator.Cancel();
         }
     }
 
@@ -691,11 +693,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         && queryGeneration == _queryGeneration
         && Equals(load, _currentCacheLoad)
         && ReferenceEquals(Volatile.Read(ref _queryCts), cts);
-
-    private bool IsCurrentExport(long generation, CancellationTokenSource cts) =>
-        !_disposed
-        && generation == _exportGeneration
-        && ReferenceEquals(Volatile.Read(ref _exportCts), cts);
 
     private static string GetSourceVersion(LoadRequest request)
     {
@@ -771,104 +768,12 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         };
         if (dlg.ShowDialog() != true) return;
 
-        StartExport(load, Filters.BuildFilter(), Filters.MinOccurrences, ext, dlg.FileName);
-    }
-
-    private void StartExport(
-        CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
-        string extension,
-        string destination)
-    {
-        var cts = new CancellationTokenSource();
-        lock (_operationSync)
-        {
-            _exportCts?.Cancel();
-            _exportCts = cts;
-        }
-        var generation = ++_exportGeneration;
-        _isExporting = true;
-        StatusText = "Exportando resultado completo...";
-        CommandManager.InvalidateRequerySuggested();
-        _activeExportTask = TrackTask(RunExportAsync(
-            load, filter, minOccurrences, _sort, extension, destination, generation, cts));
-    }
-
-    private async Task RunExportAsync(
-        CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
-        EventSort sort,
-        string extension,
-        string destination,
-        long generation,
-        CancellationTokenSource cts)
-    {
-        var token = cts.Token;
-        try
-        {
-            var count = await _exporter.ExportEventsAsync(
-                load,
-                filter,
-                minOccurrences,
-                sort,
-                extension,
-                destination,
-                token).ConfigureAwait(false);
-
-            await InvokeOnUiAsync(() =>
-            {
-                if (!IsCurrentExport(generation, cts))
-                    return;
-                StatusText = $"Exportado {count:N0} eventos.";
-                Log($"Export {extension}: {count} eventos -> {Path.GetFileName(destination)}");
-            }).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (IsCurrentExport(generation, cts))
-                    StatusText = "Exportacao cancelada.";
-            }).ConfigureAwait(false);
-        }
-        catch (Exception) when (token.IsCancellationRequested)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (IsCurrentExport(generation, cts))
-                    StatusText = "Exportacao cancelada.";
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (!IsCurrentExport(generation, cts))
-                    return;
-                StatusText = "Falha export: " + ex.Message;
-                Log("ERRO export: " + ex);
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                lock (_operationSync)
-                {
-                    if (ReferenceEquals(_exportCts, cts))
-                    {
-                        if (IsCurrentExport(generation, cts))
-                            _isExporting = false;
-                        _exportCts = null;
-                        CommandManager.InvalidateRequerySuggested();
-                    }
-                }
-            }).ConfigureAwait(false);
-            lock (_operationSync)
-                cts.Dispose();
-        }
+        var snapshot = new EventExportSnapshot(
+            load,
+            Filters.BuildFilter(),
+            Filters.MinOccurrences,
+            _sort);
+        TrackTask(_exportCoordinator.StartEventsAsync(snapshot, ext, dlg.FileName));
     }
 
     /// <summary>Exporta a contagem de EventIDs do resultado filtrado completo.</summary>
@@ -885,89 +790,12 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         };
         if (dlg.ShowDialog() != true) return;
 
-        var cts = new CancellationTokenSource();
-        lock (_operationSync)
-        {
-            _exportCts?.Cancel();
-            _exportCts = cts;
-        }
-        var generation = ++_exportGeneration;
-        _isExporting = true;
-        StatusText = "Exportando contagem de IDs...";
-        CommandManager.InvalidateRequerySuggested();
-        _activeExportTask = TrackTask(RunExportIdsAsync(
-            load, Filters.BuildFilter(), Filters.MinOccurrences, dlg.FileName, generation, cts));
-    }
-
-    private async Task RunExportIdsAsync(
-        CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
-        string destination,
-        long generation,
-        CancellationTokenSource cts)
-    {
-        try
-        {
-            var uniqueCount = await _exporter.ExportIdsAsync(
-                load,
-                filter,
-                minOccurrences,
-                destination,
-                cts.Token).ConfigureAwait(false);
-
-            await InvokeOnUiAsync(() =>
-            {
-                if (!IsCurrentExport(generation, cts))
-                    return;
-                StatusText = $"IDs exportados: {uniqueCount} unicos.";
-                Log($"Export IDs: {uniqueCount} IDs -> {Path.GetFileName(destination)}");
-            }).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (IsCurrentExport(generation, cts))
-                    StatusText = "Exportacao cancelada.";
-            }).ConfigureAwait(false);
-        }
-        catch (Exception) when (cts.IsCancellationRequested)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (IsCurrentExport(generation, cts))
-                    StatusText = "Exportacao cancelada.";
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                if (!IsCurrentExport(generation, cts))
-                    return;
-                StatusText = "Falha export IDs: " + ex.Message;
-                Log("ERRO export IDs: " + ex);
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            await InvokeOnUiAsync(() =>
-            {
-                lock (_operationSync)
-                {
-                    if (ReferenceEquals(_exportCts, cts))
-                    {
-                        if (IsCurrentExport(generation, cts))
-                            _isExporting = false;
-                        _exportCts = null;
-                        CommandManager.InvalidateRequerySuggested();
-                    }
-                }
-            }).ConfigureAwait(false);
-            lock (_operationSync)
-                cts.Dispose();
-        }
+        var snapshot = new EventExportSnapshot(
+            load,
+            Filters.BuildFilter(),
+            Filters.MinOccurrences,
+            _sort);
+        TrackTask(_exportCoordinator.StartIdsAsync(snapshot, dlg.FileName));
     }
 
     private Task TrackTask(Task task)
@@ -999,6 +827,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             _disposed = true;
             Filters.Dispose();
             AdminElevationRequested = null;
+            _exportCoordinator.Supersede();
 
             Task[] tasks;
             lock (_tasksSync)
@@ -1007,7 +836,6 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             {
                 _loadCts?.Cancel();
                 _queryCts?.Cancel();
-                _exportCts?.Cancel();
             }
 
             _disposeTask = DisposeResourcesAsync(tasks);
@@ -1031,10 +859,8 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             {
                 _loadCts?.Dispose();
                 _queryCts?.Dispose();
-                _exportCts?.Dispose();
                 _loadCts = null;
                 _queryCts = null;
-                _exportCts = null;
             }
             _cache.Dispose();
         }
