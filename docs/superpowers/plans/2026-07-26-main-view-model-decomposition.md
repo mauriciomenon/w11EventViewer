@@ -90,8 +90,13 @@ internal sealed record EventExportSnapshot(
 internal sealed class EventExportCoordinator
 {
     public bool IsRunning { get; }
-    public Task StartEventsAsync(EventExportSnapshot snapshot, string extension);
-    public Task StartIdsAsync(EventExportSnapshot snapshot);
+    public Task StartEventsAsync(
+        EventExportSnapshot snapshot,
+        string extension,
+        string destination);
+    public Task StartIdsAsync(
+        EventExportSnapshot snapshot,
+        string destination);
     public void Cancel();
     public void Supersede();
 }
@@ -146,8 +151,8 @@ Repetir build, testes e formatacao. Registrar a nova contagem de linhas e confir
 - Create outside repository: `%TEMP%\smin-event-evtx-million-20260726\*`
 
 **Interfaces:**
-- Consumes: `test_data/sample_system.evtx`, `EvtxReader`, `EventCache`.
-- Produces: metricas de 1.000.000 de decodificacoes reais, cache, pagina, contagem e busca.
+- Consumes: `test_data/sample_system.evtx`, `EvtxReader`, `EventLoadService`, `EventCache`.
+- Produces: metricas full-path de 1.000.000 no produtor, `EventLoadResult.Count` e cache, alem de pagina, contagem e busca.
 
 - [ ] **Step 1: Construir harness descartavel**
 
@@ -159,7 +164,9 @@ Registrar tempo total, eventos/s, working set, managed heap, tamanho SQLite, pri
 
 - [ ] **Step 3: Remover artefatos**
 
-Excluir o banco e enviar o diretorio temporario do harness para a Lixeira. Nenhum teste ou dado gerado entra no repositorio.
+Excluir o banco e remover definitivamente o diretorio temporario pelo caminho
+absoluto exato, depois de validar que o alvo e o diretorio exclusivo do harness
+e nao e link. Nenhum teste ou dado gerado entra no repositorio.
 
 ### Task 5: Registrar evidencia do benchmark
 
@@ -169,15 +176,22 @@ Excluir o banco e enviar o diretorio temporario do harness para a Lixeira. Nenhu
 
 **Interfaces:**
 - Consumes: metricas verificadas no relatorio externo da Task 4.
-- Produces: requisito RNF-02 e backlog alinhados a medicao do caminho nativo real.
+- Produces: requisito RNF-02 e backlog alinhados a medicao full-path real.
 
 - [ ] **Step 1: Substituir a evidencia sintetica**
 
-Registrar exatamente 1.000.000 de decodificacoes por `EvtxReader`, confirmacao por `EventCache.Count`, 580,737 s, 1.721,95 eventos/s, pico de 75,520 MiB, pagina em 4,111 ms, contagem em 134,859 ms e cache de 1,827 GiB.
+Registrar exatamente 1.000.000 de registros no produtor,
+`EventLoadResult.Count` e `EventCache.Count`, passando por `EvtxReader`,
+`EventLoadService` e `EventCache`: 738.9427759 s, 1,353.284764 eventos/s,
+working set de 65.012 MiB, heap de 11.021 MiB, pagina em 4.5769 ms, contagem
+em 186.1165 ms e cache de 1.918 GiB.
 
 - [ ] **Step 2: Registrar riscos medidos**
 
-Documentar busca textual em 3,963 s, alocacao acumulada de 28,627 GiB e ausencia de execucao do `EventLoadService` nesta rodada, sem transformar risco residual em afirmacao de falha.
+Documentar busca textual em 4.0259028 s, alocacao acumulada de 28.642 GiB,
+rodada single-shot, callbacks no-op, `previousLoad` ja concluido e
+`CancellationToken.None`, sem transformar risco residual em afirmacao de
+falha.
 
 - [ ] **Step 3: Commit atomico**
 
