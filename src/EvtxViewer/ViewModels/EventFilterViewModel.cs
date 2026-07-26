@@ -22,7 +22,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
     private string _providerFilterText = string.Empty;
     private int _minOccurrences;
     private string? _appliedPresetFilterIds;
-    private string? _appliedPresetProviders;
+    private AnalysisPresetSelection? _analysisSelection;
     private FilterSnapshot? _undoSnapshot;
     private bool _updating;
 
@@ -41,12 +41,16 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
         ];
         ApplyCommand = new RelayCommand(_ => _refresh());
         ClearCommand = new RelayCommand(_ => Clear());
+        ClearAnalysisSelectionCommand = new RelayCommand(
+            _ => ClearAnalysisSelection(),
+            _ => HasAnalysisSelection);
         UndoCommand = new RelayCommand(_ => Undo(), _ => _undoSnapshot is not null);
     }
 
     public ObservableCollection<SeverityToggle> Severities { get; }
     public ICommand ApplyCommand { get; }
     public ICommand ClearCommand { get; }
+    public ICommand ClearAnalysisSelectionCommand { get; }
     public ICommand UndoCommand { get; }
 
     public string SearchText { get => _searchText; set => SetAndSchedule(ref _searchText, value); }
@@ -55,8 +59,10 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
     public string ExcludeIdFilterText { get => _excludeIdFilterText; set => SetAndSchedule(ref _excludeIdFilterText, value); }
     public string ProviderFilterText { get => _providerFilterText; set => SetAndSchedule(ref _providerFilterText, value); }
     public int MinOccurrences { get => _minOccurrences; set => SetAndSchedule(ref _minOccurrences, value); }
+    public bool HasAnalysisSelection => _analysisSelection is not null;
+    public string AnalysisChipText => _analysisSelection?.DisplayName ?? string.Empty;
 
-    public EventFilter BuildFilter()
+    internal EventFilter BuildManualFilter()
     {
         var severities = Severities.Where(toggle => toggle.IsChecked)
             .Select(toggle => toggle.Severity)
@@ -79,7 +85,17 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
         };
     }
 
-    public void ApplyPreset(string? filterIds, IReadOnlyCollection<string>? providerAliases = null)
+    internal EventQuerySpec BuildQuerySpec()
+    {
+        var selection = _analysisSelection;
+        return new EventQuerySpec(
+            BuildManualFilter(),
+            MinOccurrences,
+            selection is null ? [] : BuildAnalysisClauses(selection),
+            selection?.DisplayName ?? string.Empty);
+    }
+
+    public void ApplyPreset(string? filterIds)
     {
         _updating = true;
         try
@@ -95,21 +111,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
                     IdFilterText = string.Empty;
                 _appliedPresetFilterIds = null;
             }
-
-            var providers = providerAliases is { Count: > 0 }
-                ? string.Join(',', providerAliases)
-                : null;
-            if (providers is not null)
-            {
-                ProviderFilterText = providers;
-                _appliedPresetProviders = providers;
-            }
-            else
-            {
-                if (_appliedPresetProviders == ProviderFilterText)
-                    ProviderFilterText = string.Empty;
-                _appliedPresetProviders = null;
-            }
+            SetAnalysisSelection(null);
         }
         finally
         {
@@ -119,15 +121,19 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
 
     internal void ApplyAnalysisSelection(AnalysisPresetSelection selection)
     {
-        var eventIds = selection.Rules.SelectMany(rule => rule.EventIds)
-            .Distinct()
-            .Order()
-            .Select(id => id.ToString())
-            .ToArray();
-        var providers = selection.Rules.SelectMany(rule => rule.ProviderAliases)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        ApplyPreset(eventIds.Length == 0 ? null : string.Join(',', eventIds), providers);
+        ArgumentNullException.ThrowIfNull(selection);
+        SetAnalysisSelection(selection with
+        {
+            Rules = Array.AsReadOnly(selection.Rules.ToArray())
+        });
+    }
+
+    internal void ClearAnalysisSelection()
+    {
+        if (!SetAnalysisSelection(null) || _updating)
+            return;
+
+        _refresh();
     }
 
     public void FilterById(EventIdCount eventId)
@@ -181,7 +187,7 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
             ProviderFilterText = string.Empty;
             MinOccurrences = 0;
             _appliedPresetFilterIds = null;
-            _appliedPresetProviders = null;
+            SetAnalysisSelection(null);
             foreach (var toggle in Severities)
                 toggle.IsChecked = true;
         }
@@ -204,6 +210,8 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
             ExcludeIdFilterText = ExcludeIdFilterText,
             ProviderFilterText = ProviderFilterText,
             MinOccurrences = MinOccurrences,
+            AnalysisSelectionId = _analysisSelection?.Id,
+            AnalysisSelection = _analysisSelection,
             Severities = Severities.Select(toggle => toggle.IsChecked).ToArray()
         };
         CommandManager.InvalidateRequerySuggested();
@@ -225,7 +233,11 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
             ProviderFilterText = snapshot.ProviderFilterText;
             MinOccurrences = snapshot.MinOccurrences;
             _appliedPresetFilterIds = null;
-            _appliedPresetProviders = null;
+            SetAnalysisSelection(
+                snapshot.AnalysisSelection
+                ?? (snapshot.AnalysisSelectionId is { } selectionId
+                    ? AnalysisProfileCatalog.GetSelection(selectionId)
+                    : null));
             for (var index = 0; index < Severities.Count && index < snapshot.Severities.Length; index++)
                 Severities[index].IsChecked = snapshot.Severities[index];
         }
@@ -236,5 +248,55 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
         _undoSnapshot = null;
         CommandManager.InvalidateRequerySuggested();
         _refresh();
+    }
+
+    private static IReadOnlyList<EventMatchClause> BuildAnalysisClauses(
+        AnalysisPresetSelection selection)
+    {
+        return selection.Rules
+            .GroupBy(rule => (
+                Channel: rule.ChannelName.ToUpperInvariant(),
+                Providers: string.Join(
+                    '\u001F',
+                    rule.ProviderAliases
+                        .Order(StringComparer.OrdinalIgnoreCase)
+                        .Select(provider => provider.ToUpperInvariant())),
+                Terms: string.Join(
+                    '\u001F',
+                    rule.MessageTerms
+                        .Order(StringComparer.OrdinalIgnoreCase)
+                        .Select(term => term.ToUpperInvariant()))))
+            .Select(group =>
+            {
+                var logNames = group.Select(rule => rule.ChannelName)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var providers = group.SelectMany(rule => rule.ProviderAliases)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var eventIds = group.SelectMany(rule => rule.EventIds).ToHashSet();
+                var terms = group.SelectMany(rule => rule.MessageTerms)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                return new EventMatchClause
+                {
+                    LogNames = logNames.Count == 0 ? null : logNames,
+                    Providers = providers.Count == 0 ? null : providers,
+                    EventIds = eventIds.Count == 0 ? null : eventIds,
+                    MessageTerms = terms.Length == 0 ? null : terms
+                };
+            })
+            .ToArray();
+    }
+
+    private bool SetAnalysisSelection(AnalysisPresetSelection? selection)
+    {
+        if (_analysisSelection == selection)
+            return false;
+
+        _analysisSelection = selection;
+        OnPropertyChanged(nameof(HasAnalysisSelection));
+        OnPropertyChanged(nameof(AnalysisChipText));
+        CommandManager.InvalidateRequerySuggested();
+        return true;
     }
 }

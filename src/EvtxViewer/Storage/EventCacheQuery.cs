@@ -10,17 +10,19 @@ internal static class EventCacheQuery
     public static string BuildWhere(
         SqliteCommand command,
         CacheLoad load,
-        EventFilter? filter,
-        int minOccurrences)
+        EventQuerySpec? query)
     {
         var where = new StringBuilder("load_key=$loadKey AND generation=$generation");
         command.Parameters.AddWithValue("$loadKey", load.LoadKey);
         command.Parameters.AddWithValue("$generation", load.Generation);
 
-        if (filter is not null)
-            AppendFilter(where, command, filter);
+        if (query is null)
+            return where.ToString();
 
-        if (minOccurrences > 0)
+        AppendFilter(where, command, query.ManualFilter);
+        AppendAnyOf(where, command, query.AnalysisClauses);
+
+        if (query.MinOccurrences > 0)
         {
             where.Append("""
                  AND event_id IN (
@@ -31,7 +33,7 @@ internal static class EventCacheQuery
                     HAVING COUNT(*) >= $minOccurrences
                 )
                 """);
-            command.Parameters.AddWithValue("$minOccurrences", minOccurrences);
+            command.Parameters.AddWithValue("$minOccurrences", query.MinOccurrences);
         }
 
         return where.ToString();
@@ -84,6 +86,107 @@ internal static class EventCacheQuery
                 """);
             command.Parameters.AddWithValue("$exclude", exclude);
         }
+    }
+
+    private static void AppendAnyOf(
+        StringBuilder where,
+        SqliteCommand command,
+        IReadOnlyList<EventMatchClause> clauses)
+    {
+        if (clauses.Count == 0)
+            return;
+
+        var clauseConditions = new List<string>(clauses.Count);
+        for (var clauseIndex = 0; clauseIndex < clauses.Count; clauseIndex++)
+        {
+            var clause = clauses[clauseIndex];
+            var dimensions = new List<string>(4);
+            AppendStringSet(
+                dimensions,
+                command,
+                "log_name COLLATE ORDINAL_NOCASE",
+                $"$analysisLog{clauseIndex}_",
+                clause.LogNames);
+            AppendStringSet(
+                dimensions,
+                command,
+                "provider COLLATE ORDINAL_NOCASE",
+                $"$analysisProvider{clauseIndex}_",
+                clause.Providers);
+            AppendAnalysisEventIds(dimensions, command, clause.EventIds, clauseIndex);
+            AppendMessageTerms(dimensions, command, clause.MessageTerms, clauseIndex);
+
+            if (dimensions.Count == 0)
+                throw new ArgumentException(
+                    "Analysis clause must contain at least one dimension.",
+                    nameof(clauses));
+
+            clauseConditions.Add("(" + string.Join(" AND ", dimensions) + ")");
+        }
+
+        where.Append(" AND (").AppendJoin(" OR ", clauseConditions).Append(')');
+    }
+
+    private static void AppendStringSet(
+        List<string> dimensions,
+        SqliteCommand command,
+        string column,
+        string parameterPrefix,
+        IReadOnlySet<string>? values)
+    {
+        if (values is not { Count: > 0 })
+            return;
+
+        var parameters = new List<string>(values.Count);
+        var valueIndex = 0;
+        foreach (var value in values)
+        {
+            var parameter = parameterPrefix + valueIndex++;
+            parameters.Add(parameter);
+            command.Parameters.AddWithValue(parameter, value);
+        }
+        dimensions.Add(column + " IN (" + string.Join(',', parameters) + ")");
+    }
+
+    private static void AppendAnalysisEventIds(
+        List<string> dimensions,
+        SqliteCommand command,
+        IReadOnlySet<int>? eventIds,
+        int clauseIndex)
+    {
+        if (eventIds is not { Count: > 0 })
+            return;
+
+        var parameters = new List<string>(eventIds.Count);
+        var valueIndex = 0;
+        foreach (var eventId in eventIds)
+        {
+            var parameter = $"$analysisEventId{clauseIndex}_{valueIndex++}";
+            parameters.Add(parameter);
+            command.Parameters.AddWithValue(parameter, eventId);
+        }
+        dimensions.Add("event_id IN (" + string.Join(',', parameters) + ")");
+    }
+
+    private static void AppendMessageTerms(
+        List<string> dimensions,
+        SqliteCommand command,
+        IReadOnlyList<string>? terms,
+        int clauseIndex)
+    {
+        if (terms is not { Count: > 0 })
+            return;
+
+        var conditions = new List<string>(terms.Count * 3);
+        for (var valueIndex = 0; valueIndex < terms.Count; valueIndex++)
+        {
+            var parameter = $"$analysisTerm{clauseIndex}_{valueIndex}";
+            command.Parameters.AddWithValue(parameter, terms[valueIndex]);
+            conditions.Add($"contains_ordinal_nocase(provider, {parameter})");
+            conditions.Add($"contains_ordinal_nocase(message, {parameter})");
+            conditions.Add($"contains_ordinal_nocase(xml, {parameter})");
+        }
+        dimensions.Add("(" + string.Join(" OR ", conditions) + ")");
     }
 
     private static void AppendSeverities(

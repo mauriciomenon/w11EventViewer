@@ -8,8 +8,7 @@ internal sealed class EventQueryService(EventCache cache)
 {
     public Task<EventQueryResult> QueryAsync(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         EventSort sort,
         EventPageCursor? cursor,
         bool includeSummary,
@@ -18,8 +17,7 @@ internal sealed class EventQueryService(EventCache cache)
         Task.Run(
             () => Query(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 sort,
                 cursor,
                 includeSummary,
@@ -29,8 +27,7 @@ internal sealed class EventQueryService(EventCache cache)
 
     private EventQueryResult Query(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         EventSort sort,
         EventPageCursor? cursor,
         bool includeSummary,
@@ -42,8 +39,7 @@ internal sealed class EventQueryService(EventCache cache)
             load,
             cursor,
             pageSize,
-            filter,
-            minOccurrences,
+            query,
             sort,
             cancellationToken);
         if (!includeSummary)
@@ -54,13 +50,11 @@ internal sealed class EventQueryService(EventCache cache)
             cancellationToken: cancellationToken);
         var matchedCount = cache.Count(
             load,
-            filter,
-            minOccurrences,
+            query,
             cancellationToken);
         var eventIds = cache.CountEventIds(
             load,
-            filter,
-            minOccurrences,
+            query,
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return new EventQueryResult(

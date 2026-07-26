@@ -301,8 +301,7 @@ public sealed class EventCache : IDisposable
 
     public int Count(
         CacheLoad load,
-        EventFilter? filter = null,
-        int minOccurrences = 0,
+        EventQuerySpec? query = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -311,7 +310,7 @@ public sealed class EventCache : IDisposable
         EnsureReadable(connection, load, transaction);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, filter, minOccurrences);
+        var where = EventCacheQuery.BuildWhere(command, load, query);
         command.CommandText = "SELECT COUNT(*) FROM events WHERE " + where;
         object? scalar;
         using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
@@ -326,15 +325,13 @@ public sealed class EventCache : IDisposable
         CacheLoad load,
         long lastId,
         int limit,
-        EventFilter? filter = null,
-        int minOccurrences = 0)
+        EventQuerySpec? query = null)
     {
         var (records, cursor) = PageAfter(
             load,
             lastId == 0 ? null : new EventPageCursor(lastId, lastId),
             limit,
-            filter,
-            minOccurrences,
+            query,
             new EventSort());
         return (records, cursor?.Id ?? lastId);
     }
@@ -343,8 +340,7 @@ public sealed class EventCache : IDisposable
         CacheLoad load,
         EventPageCursor? cursor,
         int limit,
-        EventFilter? filter = null,
-        int minOccurrences = 0,
+        EventQuerySpec? query = null,
         EventSort? sort = null,
         CancellationToken cancellationToken = default)
     {
@@ -357,7 +353,7 @@ public sealed class EventCache : IDisposable
         EnsureReadable(connection, load, transaction);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, filter, minOccurrences);
+        var where = EventCacheQuery.BuildWhere(command, load, query);
         var effectiveSort = sort ?? new EventSort();
         var sortExpression = GetSortExpression(effectiveSort.Field);
         var cursorCondition = BuildCursorCondition(
@@ -395,8 +391,7 @@ public sealed class EventCache : IDisposable
 
     public IEnumerable<EventRecord> Enumerate(
         CacheLoad load,
-        EventFilter? filter = null,
-        int minOccurrences = 0,
+        EventQuerySpec? query = null,
         EventSort? sort = null,
         CancellationToken cancellationToken = default)
     {
@@ -406,8 +401,7 @@ public sealed class EventCache : IDisposable
         EnsureReadable(connection, load, transaction);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(
-            command, load, filter, minOccurrences);
+        var where = EventCacheQuery.BuildWhere(command, load, query);
         var effectiveSort = sort ?? new EventSort();
         var sortExpression = GetSortExpression(effectiveSort.Field);
         var direction = effectiveSort.Descending ? "DESC" : "ASC";
@@ -435,8 +429,7 @@ public sealed class EventCache : IDisposable
 
     public IReadOnlyList<(int EventId, int Count)> CountEventIds(
         CacheLoad load,
-        EventFilter? filter = null,
-        int minOccurrences = 0,
+        EventQuerySpec? query = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -445,7 +438,7 @@ public sealed class EventCache : IDisposable
         EnsureReadable(connection, load, transaction);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, filter, minOccurrences);
+        var where = EventCacheQuery.BuildWhere(command, load, query);
         command.CommandText = $"""
             SELECT event_id, COUNT(*) AS quantity
             FROM events

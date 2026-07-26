@@ -7,8 +7,7 @@ namespace EvtxViewer.Services;
 
 internal sealed record EventExportSnapshot(
     CacheLoad Load,
-    EventFilter Filter,
-    int MinOccurrences,
+    EventQuerySpec Query,
     EventSort Sort);
 
 internal sealed class EventExportCoordinator(
@@ -40,8 +39,7 @@ internal sealed class EventExportCoordinator(
             "Exportando resultado completo...",
             token => exporter.ExportEventsAsync(
                 snapshot.Load,
-                snapshot.Filter,
-                snapshot.MinOccurrences,
+                snapshot.Query,
                 snapshot.Sort,
                 extension,
                 destination,
@@ -58,8 +56,7 @@ internal sealed class EventExportCoordinator(
             "Exportando contagem de IDs...",
             token => exporter.ExportIdsAsync(
                 snapshot.Load,
-                snapshot.Filter,
-                snapshot.MinOccurrences,
+                snapshot.Query,
                 destination,
                 token),
             count => $"IDs exportados: {count} unicos.",

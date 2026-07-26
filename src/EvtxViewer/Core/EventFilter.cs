@@ -84,7 +84,7 @@ public sealed record EventFilter
     }
 
     /// <summary>True se o texto aparece em Provider/Message/XML (case-insensitive).</summary>
-    private static bool MatchesText(EventRecord e, string text)
+    internal static bool MatchesText(EventRecord e, string text)
     {
         return e.ProviderName.Contains(text, StringComparison.OrdinalIgnoreCase)
             || (e.Message?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)

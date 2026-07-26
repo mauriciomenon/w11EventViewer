@@ -294,7 +294,10 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         ThrowIfDisposed();
         if (!string.IsNullOrWhiteSpace(request.FilterIds))
             Log("Filtro personalizado aplicado: " + request.FilterIds);
-        Filters.ApplyPreset(request.FilterIds, request.ProviderAliases);
+        if (request.AnalysisSelection is { } analysisSelection)
+            Filters.ApplyAnalysisSelection(analysisSelection);
+        else
+            Filters.ApplyPreset(request.FilterIds);
 
         var previousTask = _activeLoadTask;
         _exportCoordinator.Supersede();
@@ -526,22 +529,12 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             return;
         }
 
-        var providers = preset.Rules.SelectMany(rule => rule.ProviderAliases)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var filterIds = preset.Rules.SelectMany(rule => rule.EventIds)
-            .Distinct()
-            .Order()
-            .Select(id => id.ToString())
-            .ToArray();
-        Filters.ApplyAnalysisSelection(preset);
         StartLoad(token => _reader.ReadChannel(channels[0], token), channels[0],
             new LoadRequest
             {
                 Kind = LoadKind.Channel,
                 Source = channels[0],
-                FilterIds = filterIds.Length == 0 ? null : string.Join(',', filterIds),
-                ProviderAliases = providers
+                AnalysisSelection = preset
             });
     }
 
@@ -611,8 +604,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         var queryGeneration = ++_queryGeneration;
         var loadGeneration = _loadGeneration;
-        var filter = Filters.BuildFilter();
-        var minOccurrences = Filters.MinOccurrences;
+        var query = Filters.BuildQuerySpec();
         var cursor = reset ? null : _pageCursor;
         var sort = _sort;
 
@@ -624,11 +616,11 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
             SetHasMoreToLoad(false);
         }
 
-        FilterDescription = filter.Description();
+        FilterDescription = query.Description();
         _queryInProgress = true;
         _activeQueryTask = TrackTask(RunQueryAsync(
             load, loadGeneration, queryGeneration, cts,
-            filter, minOccurrences, sort, cursor, reset));
+            query, sort, cursor, reset));
     }
 
     private async Task RunQueryAsync(
@@ -636,8 +628,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         long loadGeneration,
         long queryGeneration,
         CancellationTokenSource cts,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         EventSort sort,
         EventPageCursor? cursor,
         bool reset)
@@ -647,8 +638,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         {
             var result = await _queryService.QueryAsync(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 sort,
                 cursor,
                 reset,
@@ -821,8 +811,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
         var snapshot = new EventExportSnapshot(
             load,
-            Filters.BuildFilter(),
-            Filters.MinOccurrences,
+            Filters.BuildQuerySpec(),
             _sort);
         TrackTask(_exportCoordinator.StartEventsAsync(snapshot, ext, destination));
     }
@@ -838,8 +827,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
         var snapshot = new EventExportSnapshot(
             load,
-            Filters.BuildFilter(),
-            Filters.MinOccurrences,
+            Filters.BuildQuerySpec(),
             _sort);
         TrackTask(_exportCoordinator.StartIdsAsync(snapshot, destination));
     }

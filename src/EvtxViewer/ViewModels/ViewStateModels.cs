@@ -115,7 +115,7 @@ public sealed class LoadRequest
     public LoadKind Kind { get; init; }
     public string Source { get; init; } = string.Empty;
     public string? FilterIds { get; init; }
-    public IReadOnlyCollection<string>? ProviderAliases { get; init; }
+    internal AnalysisPresetSelection? AnalysisSelection { get; init; }
 }
 
 public enum LoadKind
@@ -141,5 +141,7 @@ internal sealed class FilterSnapshot
     public string ExcludeIdFilterText { get; init; } = string.Empty;
     public string ProviderFilterText { get; init; } = string.Empty;
     public int MinOccurrences { get; init; }
+    public string? AnalysisSelectionId { get; init; }
+    internal AnalysisPresetSelection? AnalysisSelection { get; init; }
     public bool[] Severities { get; init; } = [];
 }

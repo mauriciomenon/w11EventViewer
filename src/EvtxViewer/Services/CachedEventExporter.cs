@@ -11,8 +11,7 @@ internal sealed class CachedEventExporter(EventCache cache)
 {
     public Task<int> ExportEventsAsync(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         EventSort sort,
         string extension,
         string destination,
@@ -20,8 +19,7 @@ internal sealed class CachedEventExporter(EventCache cache)
         Task.Run(
             () => ExportEvents(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 sort,
                 extension,
                 destination,
@@ -30,23 +28,20 @@ internal sealed class CachedEventExporter(EventCache cache)
 
     public Task<int> ExportIdsAsync(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         string destination,
         CancellationToken cancellationToken) =>
         Task.Run(
             () => ExportIds(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 destination,
                 cancellationToken),
             cancellationToken);
 
     private int ExportEvents(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         EventSort sort,
         string extension,
         string destination,
@@ -57,13 +52,11 @@ internal sealed class CachedEventExporter(EventCache cache)
         {
             var total = cache.Count(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 cancellationToken);
             var records = cache.Enumerate(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 sort,
                 cancellationToken);
 
@@ -95,8 +88,7 @@ internal sealed class CachedEventExporter(EventCache cache)
 
     private int ExportIds(
         CacheLoad load,
-        EventFilter filter,
-        int minOccurrences,
+        EventQuerySpec query,
         string destination,
         CancellationToken cancellationToken)
     {
@@ -106,8 +98,7 @@ internal sealed class CachedEventExporter(EventCache cache)
             cancellationToken.ThrowIfCancellationRequested();
             var counts = cache.CountEventIds(
                 load,
-                filter,
-                minOccurrences,
+                query,
                 cancellationToken);
             using (var writer = new StreamWriter(
                        temporary,
