@@ -26,6 +26,7 @@ internal enum SecuritySignatureState
 internal enum SecurityProductInventoryAvailability
 {
     Available,
+    PartiallyAvailable,
     NotSupported,
     Unavailable
 }

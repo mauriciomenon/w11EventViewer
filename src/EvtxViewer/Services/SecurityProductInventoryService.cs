@@ -8,9 +8,18 @@ namespace EvtxViewer.Services;
 internal sealed class SecurityProductInventoryService
 {
     private readonly Action<string> _log;
+    private readonly Func<object> _createProductList;
+    private readonly Action<object?> _releaseComObject;
 
-    public SecurityProductInventoryService(Action<string>? log = null) =>
+    public SecurityProductInventoryService(
+        Action<string>? log = null,
+        Func<object>? createProductList = null,
+        Action<object?>? releaseComObject = null)
+    {
         _log = log ?? (static message => Trace.WriteLine(message));
+        _createProductList = createProductList ?? (static () => new WscProductListCom());
+        _releaseComObject = releaseComObject ?? ReleaseComObject;
+    }
 
     public Task<SecurityProductInventoryResult> QueryAsync(CancellationToken cancellationToken) =>
         Task.Run(() => Query(cancellationToken), cancellationToken);
@@ -22,41 +31,34 @@ internal sealed class SecurityProductInventoryService
             return NotSupported("Windows Security Center inventory requires Windows.");
 
         var products = new List<SecurityProductInfo>();
-        try
+        var failedProviders = 0;
+        foreach (var (kind, provider) in Providers)
         {
-            QueryProvider(
-                products,
-                SecurityProductKind.Antivirus,
-                WindowsSecurityCenterInterop.WscSecurityProviderAntivirus,
-                cancellationToken);
+            try
+            {
+                QueryProvider(products, kind, provider, cancellationToken);
+            }
+            catch (Exception ex) when (IsProviderUnavailable(ex))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                failedProviders++;
+                LogUnavailableProvider(kind, ex);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            QueryProvider(
-                products,
-                SecurityProductKind.Firewall,
-                WindowsSecurityCenterInterop.WscSecurityProviderFirewall,
-                cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            return new SecurityProductInventoryResult(
+        }
+
+        return failedProviders switch
+        {
+            0 => new SecurityProductInventoryResult(
                 products.AsReadOnly(),
                 SecurityProductInventoryAvailability.Available,
-                null);
-        }
-        catch (COMException ex)
-        {
-            return Unavailable(ex);
-        }
-        catch (InvalidCastException ex)
-        {
-            return Unavailable(ex);
-        }
-        catch (PlatformNotSupportedException ex)
-        {
-            return Unavailable(ex);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return Unavailable(ex);
-        }
+                null),
+            1 => new SecurityProductInventoryResult(
+                products.AsReadOnly(),
+                SecurityProductInventoryAvailability.PartiallyAvailable,
+                "Some Windows Security Center providers are unavailable."),
+            _ => Unavailable()
+        };
     }
 
     private void QueryProvider(
@@ -65,12 +67,13 @@ internal sealed class SecurityProductInventoryService
         uint provider,
         CancellationToken cancellationToken)
     {
-        IWscProductList? productList = null;
+        object? productListCom = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            object productListCom = new WscProductListCom();
-            productList = (IWscProductList)productListCom;
+            productListCom = _createProductList();
+            var productList = (IWscProductList)(productListCom
+                ?? throw new InvalidCastException("The COM product list is null."));
             cancellationToken.ThrowIfCancellationRequested();
             productList.Initialize(provider);
             cancellationToken.ThrowIfCancellationRequested();
@@ -109,13 +112,13 @@ internal sealed class SecurityProductInventoryService
                 }
                 finally
                 {
-                    ReleaseComObject(product);
+                    _releaseComObject(product);
                 }
             }
         }
         finally
         {
-            ReleaseComObject(productList);
+            _releaseComObject(productListCom);
         }
     }
 
@@ -153,14 +156,11 @@ internal sealed class SecurityProductInventoryService
             isDefault);
     }
 
-    private SecurityProductInventoryResult Unavailable(Exception ex)
-    {
-        _log("Windows Security Center inventory is unavailable: " + ex);
-        return new SecurityProductInventoryResult(
+    private static SecurityProductInventoryResult Unavailable() =>
+        new(
             Array.Empty<SecurityProductInfo>(),
             SecurityProductInventoryAvailability.Unavailable,
             "Windows Security Center inventory is unavailable.");
-    }
 
     private static SecurityProductInventoryResult NotSupported(string message) =>
         new(
@@ -168,11 +168,25 @@ internal sealed class SecurityProductInventoryService
             SecurityProductInventoryAvailability.NotSupported,
             message);
 
+    private void LogUnavailableProvider(SecurityProductKind kind, Exception ex) =>
+        _log($"Windows Security Center {kind} provider is unavailable: {ex}");
+
     private void LogInvalidProduct(
         SecurityProductKind kind,
         uint index,
         Exception ex) =>
         _log($"Windows Security Center {kind} product {index} is invalid: {ex}");
+
+    private static bool IsProviderUnavailable(Exception ex) => ex is COMException
+        or InvalidCastException
+        or PlatformNotSupportedException
+        or UnauthorizedAccessException;
+
+    private static IReadOnlyList<(SecurityProductKind Kind, uint Provider)> Providers { get; } =
+    [
+        (SecurityProductKind.Antivirus, WindowsSecurityCenterInterop.WscSecurityProviderAntivirus),
+        (SecurityProductKind.Firewall, WindowsSecurityCenterInterop.WscSecurityProviderFirewall)
+    ];
 
     private static SecurityProductState MapState(WscProductState state) => state switch
     {
