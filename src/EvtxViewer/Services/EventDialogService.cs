@@ -43,6 +43,18 @@ internal sealed class EventDialogService
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 
+    public string? SelectAnalysisExport()
+    {
+        var stamp = DateTime.Now.ToString("yyyyMMddTHHmm", System.Globalization.CultureInfo.InvariantCulture);
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Arquivo ZIP (*.zip)|*.zip",
+            DefaultExt = ".zip",
+            FileName = $"resumo_analise_{stamp}.zip"
+        };
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+
     public void ShowAbout(string message) =>
         MessageBox.Show(message, "Sobre", MessageBoxButton.OK, MessageBoxImage.Information);
 }

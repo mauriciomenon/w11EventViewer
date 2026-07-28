@@ -78,16 +78,40 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     public bool IsCurrentFilter => _scope == AnalysisScope.CurrentFilter;
     public bool IsRefreshing { get => _isRefreshing; private set => Set(ref _isRefreshing, value); }
     public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
-    public string InventoryStatus { get => _inventoryStatus; private set => Set(ref _inventoryStatus, value); }
+    public string InventoryStatus
+    {
+        get => _inventoryStatus;
+        private set
+        {
+            if (Set(ref _inventoryStatus, value))
+                OnPropertyChanged(nameof(HasInventoryStatus));
+        }
+    }
     public string FilterLinkText => _filters.HasAnalysisSelection
         ? "Vinculado: " + _filters.AnalysisChipText
         : "Vinculado aos filtros atuais";
     public int TotalCount => _result?.TotalCount ?? 0;
     public int ScopedCount => _result?.ScopedCount ?? 0;
     public string ScopeDisplay => IsFullLoad ? "Carga completa" : "Filtro atual";
+    public string TopEventIdDisplay => _result?.EventIds.FirstOrDefault() is { } item
+        ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
+        : "--";
+    public string TopProviderDisplay => _result?.Providers.FirstOrDefault() is { } item
+        ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
+        : "--";
+    public string PeakHourDisplay => _result?.Hours.OrderByDescending(item => item.Count)
+        .ThenBy(item => item.DisplayName, StringComparer.Ordinal)
+        .FirstOrDefault() is { Count: > 0 } item
+        ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
+        : "--";
+    public bool HasDetectedProducts => DetectedProducts.Count > 0;
+    public bool HasCategories => Categories.Count > 0;
+    public bool HasInventoryStatus => !string.IsNullOrWhiteSpace(InventoryStatus);
 
     internal event Action? ExportRequested;
     internal EventAnalysisResult? Result => _result;
+    internal AnalysisExportSnapshot? CreateExportSnapshot(EventQuerySpec query) =>
+        _result is null ? null : AnalysisExportSnapshot.Create(_scope, query, _result);
 
     internal Task RefreshAsync(
         CacheLoad? load,
@@ -457,6 +481,11 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(ScopedCount));
+        OnPropertyChanged(nameof(TopEventIdDisplay));
+        OnPropertyChanged(nameof(TopProviderDisplay));
+        OnPropertyChanged(nameof(PeakHourDisplay));
+        OnPropertyChanged(nameof(HasDetectedProducts));
+        OnPropertyChanged(nameof(HasCategories));
         CommandManager.InvalidateRequerySuggested();
     }
 }

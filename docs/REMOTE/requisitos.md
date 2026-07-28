@@ -39,6 +39,18 @@
 - Indicador de progresso para arquivos grandes.
 - Botao cancelar durante carregamento longo.
 
+### RF-08 Analise e protecao detectada
+- A tela deve oferecer uma aba Analise ao lado de Filtros, sem mover a arvore, a grid ou os detalhes.
+- A analise deve mostrar total, escopo, pico por hora, Top EventIds, providers, familias e categorias.
+- A escolha de familia, produto ou categoria deve aplicar o mesmo filtro estruturado usado pela tela principal.
+- O usuario deve poder escolher carga completa ou filtro atual e recomecar filtros pelo mesmo comando da aba Filtros.
+- Antivirus e firewall devem vir do Windows Security Center quando suportado; produtos ausentes nao podem aparecer como opcoes fixas.
+- Um produto detectado sem eventos deve ser informativo. Um produto com eventos so pode abrir filtro se houver evidencia em um canal registrado.
+
+### RF-09 Exportacao do resumo
+- A aba Analise deve exportar ZIP UTF-8 sem BOM com `Resumo.csv`, `EventosPorId.csv`, `EventosPorProvider.csv`, `EventosPorHora.csv` e `EventosPorCategoria.csv`.
+- O ZIP deve ser escrito em temporario no mesmo diretorio e substituir o destino somente apos terminar, preservando o arquivo anterior em falha ou cancelamento.
+
 ## Nao-funcionais
 
 ### RNF-01 Plataforma

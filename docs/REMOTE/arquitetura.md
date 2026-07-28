@@ -66,6 +66,9 @@ Windows-specific via P/Invoke.
 - `EventLoadService.cs` - executa reader e escrita em lotes fora do thread da UI, publica progresso e aborta staging incompleto.
 - `EventQueryService.cs` - pagina, conta e agrega EventIDs sobre uma unica carga e filtro.
 - `CachedEventExporter.cs` - enumera o resultado completo, formata CSV/JSON/XML e troca o arquivo temporario de forma atomica.
+- `EventAnalysisService.cs` - agrega no SQLite por familia, produto, categoria, provider, EventId e hora sem materializar todos os eventos.
+- `SecurityProductInventoryService.cs` - consulta antivirus e firewall pelo Windows Security Center quando a API esta disponivel.
+- `AnalysisSummaryExporter.cs` - grava um ZIP temporario com cinco CSVs e usa `File.Replace` ou `File.Move` somente apos fechar o arquivo.
 
 ### App (EvtxViewer)
 
@@ -77,6 +80,7 @@ WPF, MVVM sem framework.
 - `ViewModels/LogTreeFactory.cs` - configuracao da arvore e filtros predefinidos.
 - `ViewModels/ViewStateModels.cs` - estado simples usado pelos bindings da tela.
 - `ViewModels/MainViewModel.cs` - mantem estado visual, geracoes cancelaveis e despacho para services.
+- `ViewModels/EventAnalysisViewModel.cs` - possui cancelamento e geracao da analise, conecta o filtro compartilhado e publica somente a consulta atual.
 - `Views/MainWindow.xaml` - layout DockPanel + GridSplitter.
 
 ## Fluxo de dados (abrir -> filtrar -> ver)
@@ -88,6 +92,25 @@ WPF, MVVM sem framework.
 5. A UI recebe no maximo 300 registros por pagina e busca as proximas ao rolar.
 6. Exportacao enumera o resultado completo fora da UI e troca o arquivo temporario de forma atomica.
 7. Selecionar linha popula a caixa direita com os campos ja persistidos.
+
+## Analise inteligente
+
+`AnalysisProfileCatalog` e a fonte unica para os presets, a navegacao e a classificacao.
+O catalogo contem familias de sistema, disco, rede, atualizacao, aplicacao, servicos,
+licenciamento, antivirus e firewall. Regras exatas exigem canal, provider e EventId;
+produtos sem IDs oficiais usam somente provider e termos textuais marcados como tal.
+
+A aba `Analise` compartilha o mesmo `EventQuerySpec` da aba `Filtros`. O usuario pode
+escolher carga completa ou filtro atual, refinar por familia/produto/categoria e
+reiniciar pelo mesmo caminho de limpeza da tela principal. A arvore `Protecao detectada`
+e preenchida somente por produtos retornados pelo Windows Security Center. Um no so vira
+filtro quando ha eventos e evidencia em canal registrado; isso evita chutar fabricante ou
+canal inexistente.
+
+O Windows Security Center pode estar indisponivel em Windows Server, edicoes antigas ou
+ambientes sem o servico. EVTX offline tambem pode nao conter o canal dedicado do produto.
+Nesses casos o aplicativo mostra o inventario como indisponivel ou o produto como
+informativo, sem criar um filtro enganoso.
 
 ## Filtros suportados
 

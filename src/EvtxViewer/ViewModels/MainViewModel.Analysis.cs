@@ -18,6 +18,7 @@ public sealed partial class MainViewModel
             RefreshAnalysis,
             ReconcileDetectedProtectionNodes,
             Log);
+        Analysis.ExportRequested += ExportAnalysisSummary;
     }
 
     private void ResetAnalysis()
@@ -117,8 +118,20 @@ public sealed partial class MainViewModel
 
     private static string DetectedKey(string key) => "detected-protection:" + key;
 
+    private void ExportAnalysisSummary()
+    {
+        var snapshot = Analysis.CreateExportSnapshot(Filters.BuildQuerySpec());
+        if (snapshot is null || _disposed || _exportCoordinator.IsRunning)
+            return;
+
+        var destination = _dialogs.SelectAnalysisExport();
+        if (destination is not null)
+            TrackTask(_exportCoordinator.StartAnalysisAsync(snapshot, destination));
+    }
+
     private void DisposeAnalysis()
     {
+        Analysis.ExportRequested -= ExportAnalysisSummary;
         Analysis.Dispose();
     }
 }

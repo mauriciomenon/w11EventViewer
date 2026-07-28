@@ -16,6 +16,9 @@ Consulte `docs/REMOTE/` para decisoes tecnicas e arquitetura.
 - Contagem de eventos filtrados vs totais
 - Cache SQLite transacional com paginacao e filtros sobre a carga completa
 - Exportacao do resultado completo para CSV, JSON e XML
+- Aba Analise com contagem por familia, categoria, provider, EventId e hora
+- Descoberta local de antivirus e firewall pelo Windows Security Center, sem lista fixa de fabricantes
+- Exportacao de resumo da analise em ZIP com cinco CSVs
 - Leitura dos canais locais do Windows
 
 ## Plataforma
@@ -65,12 +68,20 @@ Validacoes adicionais de cache, concorrencia e cancelamento podem ser executadas
 por harness externo, sem adicionar arquivos de teste ao repositorio. O resultado e
 registrado no relatorio da rodada.
 
+Para executar pelo codigo-fonte:
+
+```powershell
+dotnet run --project src/EvtxViewer/EvtxViewer.csproj
+```
+
 Para gerar o executavel standalone:
 
-```
-build.bat win-x64
-build.bat win-arm64
+```powershell
+.\build.bat win-x64
+.\build.bat win-arm64
 ```
 
-O script le a versao diretamente de `src/EvtxViewer/EvtxViewer.csproj`. A pasta
-`dist/` e artefato local de build e nao deve ser versionada.
+`dotnet run` executa o codigo-fonte. `build.bat` gera o standalone em
+`dist\smin_event_viewer-v<versao>-<rid>.exe`. O script le a versao diretamente de
+`src/EvtxViewer/EvtxViewer.csproj`. A pasta `dist/` e artefato local de build e nao
+deve ser versionada.

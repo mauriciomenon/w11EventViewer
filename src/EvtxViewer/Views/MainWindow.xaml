@@ -150,13 +150,15 @@
 
             <!-- Coluna 2: Filtros + Grid -->
             <DockPanel Grid.Column="2">
-                <Border DockPanel.Dock="Top" Background="#F7F7F7" Padding="6">
-                    <StackPanel Grid.IsSharedSizeScope="True">
-                        <TextBlock Text="Filtros" FontWeight="Bold" Margin="0,0,0,4"/>
-                        <!-- Grid unico: 5 colunas compartilhadas por todas as linhas.
-                             Label-left | Field-left | gap | Label-right | Field-right.
-                             Todas as TextBoxes da esquerda comecam no mesmo X; todas da direita idem. -->
-                        <Grid>
+                <TabControl DockPanel.Dock="Top" MaxHeight="280">
+                    <TabItem Header="Filtros">
+                        <Border Background="#F7F7F7" Padding="6">
+                            <StackPanel Grid.IsSharedSizeScope="True">
+                                <TextBlock Text="Filtros" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <!-- Grid unico: 5 colunas compartilhadas por todas as linhas.
+                                     Label-left | Field-left | gap | Label-right | Field-right.
+                                     Todas as TextBoxes da esquerda comecam no mesmo X; todas da direita idem. -->
+                                <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="labelL"/>
                                 <ColumnDefinition Width="*"/>
@@ -206,8 +208,8 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                        </Grid>
-                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                             <Button Content="Aplicar" Command="{Binding Filters.ApplyCommand}" Padding="8,2"/>
                             <Button Content="Desfazer" Command="{Binding Filters.UndoCommand}" Padding="8,2" Margin="6,0,0,0"
                                     ToolTip="Restaura os filtros antes do ultimo clique num ID"/>
@@ -225,9 +227,126 @@
                                     </ItemsControl>
                                 </Border>
                             </Popup>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </TabItem>
+                    <TabItem Header="Analise">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Background="#F7F7F7" Margin="6">
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="{Binding Analysis.StatusText}" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <RadioButton Content="Carga completa" Margin="6,0,0,0"
+                                                     IsChecked="{Binding Analysis.IsFullLoad, Mode=OneWay}"
+                                                     Command="{Binding Analysis.UseFullLoadCommand}"/>
+                                        <RadioButton Content="Filtro atual" Margin="6,0,0,0"
+                                                     IsChecked="{Binding Analysis.IsCurrentFilter, Mode=OneWay}"
+                                                     Command="{Binding Analysis.UseCurrentFilterCommand}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <Button DockPanel.Dock="Right" Content="Recomecar filtros" Padding="8,2"
+                                            Command="{Binding Analysis.RestartFiltersCommand}"/>
+                                    <TextBlock Text="{Binding Analysis.FilterLinkText}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <ProgressBar Minimum="0" Maximum="100" Value="0"
+                                             IsIndeterminate="{Binding Analysis.IsRefreshing}" Height="4" Margin="0,0,0,4"/>
+                                <TextBlock Text="Produtos detectados" FontWeight="Bold"/>
+                                <TextBlock Text="{Binding Analysis.InventoryStatus}" Margin="0,1,0,2"
+                                           Visibility="{Binding Analysis.HasInventoryStatus, Converter={StaticResource BoolToVis}}"/>
+                                <ListBox ItemsSource="{Binding Analysis.DetectedProducts}" MaxHeight="48"
+                                         Visibility="{Binding Analysis.HasDetectedProducts, Converter={StaticResource BoolToVis}}"
+                                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                         ScrollViewer.CanContentScroll="True">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" ToolTip="{Binding SignatureDisplay}">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding Kind, StringFormat= ({0})}" Margin="4,0,0,0" Opacity="0.7"/>
+                                                <TextBlock Text="{Binding StateDisplay}" Margin="8,0,0,0"/>
+                                                <TextBlock Text="{Binding EventCount, StringFormat= - {0:N0} eventos}" Margin="8,0,0,0"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Familias encontradas" FontWeight="Bold"/>
+                                        <ListBox ItemsSource="{Binding Analysis.Families}" MaxHeight="52"
+                                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="{Binding Display}" Command="{Binding SelectCommand}"
+                                                            CommandParameter="{Binding}" HorizontalContentAlignment="Left" Padding="4,1"/>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Categorias encontradas" FontWeight="Bold"/>
+                                        <TextBlock Text="Nenhuma categoria encontrada no escopo atual." Margin="0,1,0,2"
+                                                   Visibility="{Binding Analysis.HasCategories, Converter={StaticResource BoolToVisInv}}"/>
+                                        <ListBox ItemsSource="{Binding Analysis.Categories}" MaxHeight="52"
+                                                 Visibility="{Binding Analysis.HasCategories, Converter={StaticResource BoolToVis}}"
+                                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="{Binding Display}" Command="{Binding SelectCommand}"
+                                                            CommandParameter="{Binding}" HorizontalContentAlignment="Left" Padding="4,1"/>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" BorderBrush="#CCC" BorderThickness="1" Padding="4" Margin="0,0,3,0">
+                                        <StackPanel><TextBlock Text="Carga"/><TextBlock Text="{Binding Analysis.TotalCount, StringFormat={}{0:N0}}" FontWeight="Bold"/></StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="1" BorderBrush="#CCC" BorderThickness="1" Padding="4" Margin="3,0">
+                                        <StackPanel><TextBlock Text="Escopo"/><TextBlock Text="{Binding Analysis.ScopedCount, StringFormat={}{0:N0}}" FontWeight="Bold"/></StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="2" BorderBrush="#CCC" BorderThickness="1" Padding="4" Margin="3,0">
+                                        <StackPanel><TextBlock Text="Provider"/><TextBlock Text="{Binding Analysis.TopProviderDisplay}" FontWeight="Bold" TextTrimming="CharacterEllipsis"/></StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="3" BorderBrush="#CCC" BorderThickness="1" Padding="4" Margin="3,0,0,0">
+                                        <StackPanel><TextBlock Text="Pico"/><TextBlock Text="{Binding Analysis.PeakHourDisplay}" FontWeight="Bold" TextTrimming="CharacterEllipsis"/></StackPanel>
+                                    </Border>
+                                </Grid>
+                                <TabControl Margin="0,4,0,0" Height="72">
+                                    <TabItem Header="Top IDs">
+                                        <ListBox ItemsSource="{Binding Analysis.EventIdBars}" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                            <ListBox.ItemTemplate><DataTemplate><DockPanel><TextBlock Text="{Binding Label}" Width="80"/><TextBlock DockPanel.Dock="Right" Text="{Binding Count, StringFormat={}{0:N0}}"/><ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent}" Height="12" Margin="4,0"/></DockPanel></DataTemplate></ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </TabItem>
+                                    <TabItem Header="Providers">
+                                        <ListBox ItemsSource="{Binding Analysis.ProviderBars}" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                            <ListBox.ItemTemplate><DataTemplate><DockPanel><TextBlock Text="{Binding Label}" Width="160" TextTrimming="CharacterEllipsis"/><TextBlock DockPanel.Dock="Right" Text="{Binding Count, StringFormat={}{0:N0}}"/><ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent}" Height="12" Margin="4,0"/></DockPanel></DataTemplate></ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </TabItem>
+                                    <TabItem Header="Por hora">
+                                        <ListBox ItemsSource="{Binding Analysis.HourBars}" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                            <ListBox.ItemTemplate><DataTemplate><DockPanel><TextBlock Text="{Binding Label}" Width="80"/><TextBlock DockPanel.Dock="Right" Text="{Binding Count, StringFormat={}{0:N0}}"/><ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent}" Height="12" Margin="4,0"/></DockPanel></DataTemplate></ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </TabItem>
+                                </TabControl>
+                                <Button Content="Exportar resumo ZIP" Command="{Binding Analysis.ExportSummaryCommand}"
+                                        Padding="8,2" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                </TabControl>
 
                 <DataGrid x:Name="EventsGrid" ItemsSource="{Binding EventsView}" SelectedItem="{Binding SelectedEvent}"
                           AutoGenerateColumns="False" IsReadOnly="True"

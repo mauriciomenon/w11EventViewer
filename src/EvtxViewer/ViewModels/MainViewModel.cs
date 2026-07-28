@@ -119,6 +119,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         _cache = new EventCache(EventCacheLocation.GetDefaultPath());
         _exportCoordinator = new EventExportCoordinator(
             new CachedEventExporter(_cache),
+            new AnalysisSummaryExporter(),
             InvokeOnUiAsync,
             status => StatusText = status,
             Log,

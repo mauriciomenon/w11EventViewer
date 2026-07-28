@@ -12,6 +12,7 @@ internal sealed record EventExportSnapshot(
 
 internal sealed class EventExportCoordinator(
     CachedEventExporter exporter,
+    AnalysisSummaryExporter analysisSummaryExporter,
     Func<Action, Task> invokeOnUiAsync,
     Action<string> setStatus,
     Action<string> log,
@@ -63,6 +64,17 @@ internal sealed class EventExportCoordinator(
             count => $"Export IDs: {count} IDs -> {Path.GetFileName(destination)}",
             "Falha export IDs: ",
             "ERRO export IDs: ");
+
+    public Task StartAnalysisAsync(
+        AnalysisExportSnapshot snapshot,
+        string destination) =>
+        StartAsync(
+            "Exportando resumo da analise...",
+            token => analysisSummaryExporter.ExportAsync(snapshot, destination, token),
+            count => $"Resumo exportado: {count:N0} eventos no escopo.",
+            count => $"Resumo da analise: {count} eventos -> {Path.GetFileName(destination)}",
+            "Falha export resumo: ",
+            "ERRO export resumo: ");
 
     public void Cancel()
     {
