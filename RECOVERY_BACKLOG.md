@@ -19,7 +19,6 @@ Regra: registrar aqui tudo que nao for correcao de risco real durante um ciclo, 
 | RB-008 | Smoke runtime do executavel arm64 em Windows arm64 real | o artefato foi validado como PE ARM64, mas nao executado nesta maquina x64 | S | pendente |
 | RB-009 | Quota fisica por bytes/eventos para o cache SQLite | uma unica carga muito grande ainda pode elevar o pico do arquivo | M | futuro |
 | RB-014 | Validar um unico arquivo EVTX real com 1.000.000 de eventos | o benchmark full-path atual repete um corpus EVTX valido; falta cobrir a estrutura e leitura sequencial de um unico arquivo dessa escala | L | depende de corpus |
-| RB-015 | Publicar commits locais no GitLab | `git push origin main` falhou neste ambiente por ausencia de credencial HTTPS; o branch local esta pronto em `38ff675` | S | depende de login GitLab |
 
 ## Como adicionar itens
 
@@ -40,3 +39,4 @@ Ao encontrar algo durante um ciclo que nao e correcao de risco real:
 | RB-011 | `main` e 14 tags foram publicadas atomicamente com leases exatos; 15/15 refs remotas coincidem com as locais e `allow_force_push` foi restaurado para `false` | resolvido |
 | RB-012 | `.editorconfig` alinhado ao LF real do repositorio; `dotnet format --verify-no-changes` aprovado | resolvido |
 | RB-013 | `EventLoadService.LoadAsync` exercitado com 1.000.000 de decodificacoes nativas; produtor, `EventLoadResult.Count` e cache confirmaram 1.000.000, com metricas e riscos full-path registrados no RNF-02 | resolvido |
+| RB-015 | Git Credential Manager configurado localmente; `main` publicado no GitLab com sucesso | resolvido |
