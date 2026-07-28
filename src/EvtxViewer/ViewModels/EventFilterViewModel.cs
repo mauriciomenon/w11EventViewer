@@ -122,6 +122,8 @@ public sealed class EventFilterViewModel : ViewModelBase, IDisposable
     internal void ApplyAnalysisSelection(AnalysisPresetSelection selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
+        if (!_updating)
+            SnapshotForUndo();
         SetAnalysisSelection(selection with
         {
             Rules = Array.AsReadOnly(selection.Rules.ToArray())

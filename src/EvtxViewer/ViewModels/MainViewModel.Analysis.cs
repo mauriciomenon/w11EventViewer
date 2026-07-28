@@ -120,7 +120,7 @@ public sealed partial class MainViewModel
 
     private void ExportAnalysisSummary()
     {
-        var snapshot = Analysis.CreateExportSnapshot(Filters.BuildQuerySpec());
+        var snapshot = Analysis.CreateExportSnapshot();
         if (snapshot is null || _disposed || _exportCoordinator.IsRunning)
             return;
 

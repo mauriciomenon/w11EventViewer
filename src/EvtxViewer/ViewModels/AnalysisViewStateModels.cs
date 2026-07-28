@@ -48,7 +48,8 @@ public sealed class DetectedSecurityProductViewModel
         SecurityProductInfo product,
         int eventCount,
         AnalysisPresetSelection? selection,
-        IReadOnlyList<string> evidenceChannels)
+        IReadOnlyList<string> evidenceChannels,
+        IReadOnlyList<string> evidenceProviders)
     {
         Id = product.ProfileId ?? product.Kind.ToString().ToLowerInvariant() + ":" + product.Name;
         Name = product.Name;
@@ -70,9 +71,10 @@ public sealed class DetectedSecurityProductViewModel
         };
         IsDefault = product.IsDefault;
         EventCount = eventCount;
-        HasEvents = eventCount > 0 && selection is not null;
+        HasEvents = eventCount > 0;
         Selection = selection;
         EvidenceChannels = evidenceChannels;
+        EvidenceProviders = evidenceProviders;
     }
 
     public string Id { get; }
@@ -85,6 +87,7 @@ public sealed class DetectedSecurityProductViewModel
     public bool HasEvents { get; }
     internal AnalysisPresetSelection? Selection { get; }
     internal IReadOnlyList<string> EvidenceChannels { get; }
+    internal IReadOnlyList<string> EvidenceProviders { get; }
 }
 
 internal sealed record DetectedProtectionNode(

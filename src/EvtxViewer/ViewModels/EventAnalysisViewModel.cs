@@ -25,6 +25,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     private string _statusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
     private string _inventoryStatus = string.Empty;
     private EventAnalysisResult? _result;
+    private EventQuerySpec? _resultQuery;
+    private AnalysisScope? _resultScope;
     private bool _disposed;
 
     internal EventAnalysisViewModel(
@@ -110,8 +112,10 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
 
     internal event Action? ExportRequested;
     internal EventAnalysisResult? Result => _result;
-    internal AnalysisExportSnapshot? CreateExportSnapshot(EventQuerySpec query) =>
-        _result is null ? null : AnalysisExportSnapshot.Create(_scope, query, _result);
+    internal AnalysisExportSnapshot? CreateExportSnapshot() =>
+        _result is null || _resultQuery is null || _resultScope is null
+            ? null
+            : AnalysisExportSnapshot.Create(_resultScope.Value, _resultQuery, _result);
 
     internal Task RefreshAsync(
         CacheLoad? load,
@@ -125,6 +129,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
             return Task.CompletedTask;
 
         var cancellation = new CancellationTokenSource();
+        var scope = _scope;
         long generation;
         lock (_sync)
         {
@@ -133,7 +138,13 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         }
         IsRefreshing = true;
         StatusText = "Atualizando analise...";
-        return RefreshCoreAsync(load, currentQuery, registeredChannels.ToArray(), generation, cancellation);
+        return RefreshCoreAsync(
+            load,
+            currentQuery,
+            registeredChannels.ToArray(),
+            scope,
+            generation,
+            cancellation);
     }
 
     internal void Supersede()
@@ -152,6 +163,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     {
         Supersede();
         _result = null;
+        _resultQuery = null;
+        _resultScope = null;
         IsRefreshing = false;
         StatusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
         InventoryStatus = string.Empty;
@@ -181,13 +194,14 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         CacheLoad load,
         EventQuerySpec query,
         IReadOnlyList<string> registeredChannels,
+        AnalysisScope scope,
         long generation,
         CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
         try
         {
-            var analysisTask = _analysisService.AnalyzeAsync(load, query, _scope, token);
+            var analysisTask = _analysisService.AnalyzeAsync(load, query, scope, token);
             var inventoryTask = ReadInventoryAsync(_inventoryService.QueryAsync(token), token);
             await Task.WhenAll(analysisTask, inventoryTask).ConfigureAwait(false);
             var result = await analysisTask.ConfigureAwait(false);
@@ -201,6 +215,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                     return;
 
                 _result = result;
+                _resultQuery = query;
+                _resultScope = scope;
                 Replace(Families, ToItems(result.Families, SelectFamilyCommand));
                 Replace(Products, ToItems(result.Products, SelectProductCommand));
                 Replace(Categories, ToItems(result.Categories, SelectCategoryCommand));
@@ -212,7 +228,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 InventoryStatus = GetInventoryStatus(inventory);
                 StatusText = result.ScopedCount == 0
                     ? "Nenhum evento encontrado no escopo atual."
-                    : $"{result.ScopedCount:N0} eventos no escopo {ScopeDisplay.ToLowerInvariant()}.";
+                    : $"{result.ScopedCount:N0} eventos no escopo {GetScopeDisplay(scope).ToLowerInvariant()}.";
                 IsRefreshing = false;
                 NotifyResultChanged();
             }).ConfigureAwait(false);
@@ -330,11 +346,15 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                     : product.Kind == SecurityProductKind.Firewall
                         ? result.FamilyChannels.GetValueOrDefault("firewall", Array.Empty<string>())
                         : Array.Empty<string>();
+                var providers = product.ProfileId is { } providerId
+                    ? result.ProductProviders.GetValueOrDefault(providerId, Array.Empty<string>())
+                    : Array.Empty<string>();
                 return new DetectedSecurityProductViewModel(
                     product,
                     match?.Count ?? 0,
                     match?.Selection,
-                    channels);
+                    channels,
+                    providers);
             })
             .ToArray();
     }
@@ -350,6 +370,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 product.Selection,
                 product.EvidenceChannels,
                 registeredChannels);
+            selection ??= BuildProviderFallbackSelection(product, registeredChannels);
             var description = product.HasEvents
                 ? selection is not null
                     ? $"Produto detectado. {product.EventCount:N0} eventos no escopo; clique para carregar o canal e aplicar o filtro."
@@ -404,6 +425,44 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
             Array.AsReadOnly(selection.Rules.Select(rule => rule with { ChannelName = fallback }).ToArray()));
     }
 
+    private static AnalysisPresetSelection? BuildProviderFallbackSelection(
+        DetectedSecurityProductViewModel product,
+        IReadOnlyList<string> registeredChannels)
+    {
+        if (!product.HasEvents || product.Selection is not null || product.EvidenceProviders.Count == 0)
+            return null;
+
+        var channel = product.EvidenceChannels
+            .Where(candidate => registeredChannels.Contains(
+                candidate,
+                StringComparer.OrdinalIgnoreCase))
+            .OrderBy(ChannelOrder)
+            .FirstOrDefault();
+        var profile = AnalysisProfileCatalog.Products.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, product.Id, StringComparison.Ordinal));
+        if (channel is null || profile is null)
+            return null;
+
+        var rule = new AnalysisEventRule(
+            "detected-" + profile.Id,
+            "antivirus",
+            "general",
+            "Eventos gerais",
+            product.Name,
+            profile.Id,
+            channel,
+            Array.AsReadOnly(product.EvidenceProviders.ToArray()),
+            new HashSet<int>(),
+            Array.Empty<string>(),
+            AnalysisConfidence.Uncatalogued,
+            false,
+            "Filtro por provider e canal com evidencia observada.");
+        return new AnalysisPresetSelection(
+            rule.Id,
+            product.Name,
+            Array.AsReadOnly([rule]));
+    }
+
     private static int ChannelOrder(string channel) => channel switch
     {
         "Microsoft-Windows-Windows Defender/Operational" => 0,
@@ -413,6 +472,9 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         "Security" => 3,
         _ => 4
     };
+
+    private static string GetScopeDisplay(AnalysisScope scope) =>
+        scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual";
 
     private static IReadOnlyList<AnalysisItemViewModel> ToItems(
         IReadOnlyList<AnalysisCount> counts,

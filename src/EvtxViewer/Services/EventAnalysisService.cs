@@ -51,6 +51,7 @@ internal sealed class EventAnalysisService
         var categoryNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var productProviders = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
         foreach (var signal in signals)
         {
@@ -81,6 +82,7 @@ internal sealed class EventAnalysisService
 
             Add(productCounts, product.Id, signal.Count);
             AddChannel(productChannels, product.Id, signal.LogName);
+            AddChannel(productProviders, product.Id, signal.Provider);
             var productMatches = matchingRules
                 .Where(rule => rule.ProductId == product.Id)
                 .ToArray();
@@ -107,6 +109,7 @@ internal sealed class EventAnalysisService
             categoryNames,
             familyChannels,
             productChannels,
+            productProviders,
             cancellationToken);
 
         var totalCount = scope == AnalysisScope.FullLoad
@@ -132,7 +135,8 @@ internal sealed class EventAnalysisService
             eventIds,
             hours,
             BuildChannels(familyChannels),
-            BuildChannels(productChannels));
+            BuildChannels(productChannels),
+            BuildChannels(productProviders));
     }
 
     private void AddTextualCounts(
@@ -146,6 +150,7 @@ internal sealed class EventAnalysisService
         Dictionary<string, string> categoryNames,
         Dictionary<string, HashSet<string>> familyChannels,
         Dictionary<string, HashSet<string>> productChannels,
+        Dictionary<string, HashSet<string>> productProviders,
         CancellationToken cancellationToken)
     {
         var observedProviders = new Dictionary<string, HashSet<string>>(
@@ -192,6 +197,7 @@ internal sealed class EventAnalysisService
                     AddRule(productRules, product.Id, rule);
                     AddChannel(familyChannels, rule.FamilyId, logName);
                     AddChannel(productChannels, product.Id, logName);
+                    AddChannel(productProviders, product.Id, provider);
                 }
             }
         }

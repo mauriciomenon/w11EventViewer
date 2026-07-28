@@ -160,8 +160,8 @@ internal static class AnalysisProfileCatalog
             Exact("application-services", "application", "services", "Erros comuns de servicos de app", "Erros comuns de servicos de app", "Application", [3000, 3001, 3002, 3003, 3004, 3005, 3333, 3334], "Erros genericos reportados por aplicativos no log Application."),
             Exact("software-msi", "software", "msi", "Instalacao e remocao de pacotes MSI", "Instalacao e remocao de pacotes MSI", "Application", [1033, 1034, 11707, 11708, 11724, 11725, 11729, 11730], "MsiInstaller: instalacoes/remocoes concluidas ou falhas de pacotes MSI."),
             Exact("software-tasks", "software", "tasks", "Tarefas agendadas (Task Scheduler)", "Tarefas agendadas (Task Scheduler)", "System", [100, 102, 103, 107, 108, 129, 130, 200, 201, 202, 329], "Tarefas agendadas iniciadas/concluidas/falhadas pelo agendador de tarefas."),
-            Uncatalogued("antivirus-legacy-detection", "antivirus", "detection", "Deteccao de ameacas e malware", "Deteccao de ameacas e malware", "Application", [1116, 1117, 1118, 1119, 1150, 1151, 2000, 2001], "Microsoft-Windows-Windows Defender: malware detectado, removido, alteracoes de estado."),
-            Uncatalogued("antivirus-legacy-definitions", "antivirus", "definitions", "Atualizacoes de assinatura", "Atualizacoes de assinatura", "Application", [2000, 2001, 2002, 2003, 2004, 2005], "Sucesso/falha de atualizacao das assinaturas de virus do Defender."),
+            ProductUncatalogued("antivirus-legacy-detection", "antivirus", "detection", "Deteccao de ameacas e malware", "Deteccao de ameacas e malware", "microsoft-defender", "Application", "Microsoft-Windows-Windows Defender", [1116, 1117, 1118, 1119, 1150, 1151, 2000, 2001], "Microsoft-Windows-Windows Defender: malware detectado, removido, alteracoes de estado."),
+            ProductUncatalogued("antivirus-legacy-definitions", "antivirus", "definitions", "Atualizacoes de assinatura", "Atualizacoes de assinatura", "microsoft-defender", "Application", "Microsoft-Windows-Windows Defender", [2000, 2001, 2002, 2003, 2004, 2005], "Sucesso/falha de atualizacao das assinaturas de virus do Defender."),
             Exact("gpo-application", "gpo", "application", "Aplicacao de politicas (GPO)", "Aplicacao de politicas (GPO)", "System", [1500, 1501, 1502, 1503, 4112, 5312, 5313, 7016], "Sucesso/falha no processamento de GPOs de computador e usuario (Group Policy)."),
             Exact("gpo-logon", "gpo", "logon", "Mapeamento de unidades e scripts de logon", "Mapeamento de unidades e scripts de logon", "System", [8192, 8193, 8194, 4099, 4112], "Scripts de logon, mapeamentos de rede aplicados via GPO."),
             Exact("performance-memory", "performance", "memory", "Esgotamento de memoria (Resource Exhaustion)", "Esgotamento de memoria (Resource Exhaustion)", "System", [2004, 2005, 2000, 2001, 2002, 2003], "Diagnosis-Performance: memoria quase esgotada, commit limit atingido."),
@@ -221,6 +221,12 @@ internal static class AnalysisProfileCatalog
     private static AnalysisEventRule Uncatalogued(string id, string familyId, string categoryId,
         string categoryName, string displayName, string channelName, int[] eventIds, string description) =>
         new(id, familyId, categoryId, categoryName, displayName, null, channelName, NoText,
+            Ids(eventIds), NoText, AnalysisConfidence.Uncatalogued, true, description);
+
+    private static AnalysisEventRule ProductUncatalogued(string id, string familyId, string categoryId,
+        string categoryName, string displayName, string productId, string channelName, string provider,
+        int[] eventIds, string description) =>
+        new(id, familyId, categoryId, categoryName, displayName, productId, channelName, Text(provider),
             Ids(eventIds), NoText, AnalysisConfidence.Uncatalogued, true, description);
 
     private static AnalysisEventRule ProductExact(string id, string familyId, string categoryId,
