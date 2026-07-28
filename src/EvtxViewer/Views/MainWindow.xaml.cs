@@ -85,12 +85,17 @@ public partial class MainWindow : Window
 
         switch (node.Action)
         {
+            case LogNodeAction.Group:
+            case LogNodeAction.Informational:
+                break;
             case LogNodeAction.LoadChannel:
                 _vm.OpenChannelCommand.Execute(node);
                 break;
             case LogNodeAction.ApplyAnalysisSelection:
                 _vm.ApplyAnalysisSelection(node);
                 break;
+            default:
+                throw new ArgumentOutOfRangeException();
         }
     }
 

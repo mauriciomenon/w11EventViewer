@@ -30,4 +30,6 @@ internal sealed record EventAnalysisResult(
     IReadOnlyList<AnalysisCount> Categories,
     IReadOnlyList<AnalysisCount> Providers,
     IReadOnlyList<AnalysisCount> EventIds,
-    IReadOnlyList<AnalysisCount> Hours);
+    IReadOnlyList<AnalysisCount> Hours,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> FamilyChannels,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> ProductChannels);

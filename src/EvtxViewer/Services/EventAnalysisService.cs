@@ -49,6 +49,8 @@ internal sealed class EventAnalysisService
         var categoryRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
             StringComparer.Ordinal);
         var categoryNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var productChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
         foreach (var signal in signals)
         {
@@ -64,6 +66,7 @@ internal sealed class EventAnalysisService
             {
                 Add(familyCounts, familyGroup.Key, signal.Count);
                 AddRules(familyRules, familyGroup.Key, familyGroup);
+                AddChannel(familyChannels, familyGroup.Key, signal.LogName);
             }
 
             foreach (var rule in matchingRules)
@@ -77,6 +80,7 @@ internal sealed class EventAnalysisService
                 continue;
 
             Add(productCounts, product.Id, signal.Count);
+            AddChannel(productChannels, product.Id, signal.LogName);
             var productMatches = matchingRules
                 .Where(rule => rule.ProductId == product.Id)
                 .ToArray();
@@ -101,6 +105,8 @@ internal sealed class EventAnalysisService
             categoryRules,
             categoryCounts,
             categoryNames,
+            familyChannels,
+            productChannels,
             cancellationToken);
 
         var totalCount = scope == AnalysisScope.FullLoad
@@ -124,7 +130,9 @@ internal sealed class EventAnalysisService
             categories,
             providers,
             eventIds,
-            hours);
+            hours,
+            BuildChannels(familyChannels),
+            BuildChannels(productChannels));
     }
 
     private void AddTextualCounts(
@@ -136,6 +144,8 @@ internal sealed class EventAnalysisService
         Dictionary<string, Dictionary<string, AnalysisEventRule>> categoryRules,
         Dictionary<string, int> categoryCounts,
         Dictionary<string, string> categoryNames,
+        Dictionary<string, HashSet<string>> familyChannels,
+        Dictionary<string, HashSet<string>> productChannels,
         CancellationToken cancellationToken)
     {
         var observedProviders = new Dictionary<string, HashSet<string>>(
@@ -180,6 +190,8 @@ internal sealed class EventAnalysisService
                     AddRule(categoryRules, rule.CategoryId, rule);
                     AddRule(familyRules, rule.FamilyId, rule);
                     AddRule(productRules, product.Id, rule);
+                    AddChannel(familyChannels, rule.FamilyId, logName);
+                    AddChannel(productChannels, product.Id, logName);
                 }
             }
         }
@@ -415,6 +427,30 @@ internal sealed class EventAnalysisService
 
     private static void Add(Dictionary<string, int> counts, string id, int count) =>
         counts[id] = checked(counts.GetValueOrDefault(id) + count);
+
+    private static void AddChannel(
+        Dictionary<string, HashSet<string>> channels,
+        string id,
+        string channel)
+    {
+        if (string.IsNullOrWhiteSpace(channel))
+            return;
+
+        if (!channels.TryGetValue(id, out var values))
+        {
+            values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            channels.Add(id, values);
+        }
+        values.Add(channel);
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<string>> BuildChannels(
+        IReadOnlyDictionary<string, HashSet<string>> channels) => channels.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyList<string>)Array.AsReadOnly(pair.Value
+                .OrderBy(channel => channel, StringComparer.OrdinalIgnoreCase)
+                .ToArray()),
+            StringComparer.Ordinal);
 
     private static void AddRules(
         Dictionary<string, Dictionary<string, AnalysisEventRule>> rules,

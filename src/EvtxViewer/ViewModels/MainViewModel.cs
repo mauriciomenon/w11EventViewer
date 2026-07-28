@@ -16,7 +16,7 @@ namespace EvtxViewer.ViewModels;
 /// Orquestra carga, filtros, sorting, selecao, export e log de erros.
 /// Thread-safe: toda mutacao de ObservableCollection vai para o Dispatcher.
 /// </summary>
-public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
+public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 {
     /// <summary>
     /// Disparado quando uma carga falha por acesso negado (canal protegido, ex: Security).
@@ -128,6 +128,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
         EventsView = CollectionViewSource.GetDefaultView(Events);
 
         Filters = new EventFilterViewModel(RefreshFilter, ShouldAutoApply);
+        InitializeAnalysis();
 
         var asm = Assembly.GetExecutingAssembly();
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
@@ -235,6 +236,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
                 ReconcileAppServiceLogs(appsNode, channels);
                 OnPropertyChanged(nameof(LogTree));
+                RefreshAnalysis();
                 Log($"Canais carregados: {appsNode.Children.Count} (em 'Logs de Aplicativos e Servicos')");
             }).ConfigureAwait(false);
         }
@@ -301,6 +303,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
 
         var previousTask = _activeLoadTask;
         _exportCoordinator.Supersede();
+        ResetAnalysis();
 
         var cts = new CancellationTokenSource();
         lock (_operationSync)
@@ -341,6 +344,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                 IsLoading = false;
                 Log($"Cache-hit {loadKey}. Sem releitura.");
                 RefreshFilter();
+                RefreshCompletedAnalysis();
                 CommandManager.InvalidateRequerySuggested();
                 return;
             }
@@ -388,6 +392,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                 SetBufferedCount(result.Count);
                 Log($"Carga OK: {result.Count} eventos no cache.");
                 RefreshFilter();
+                RefreshCompletedAnalysis();
                 CommandManager.InvalidateRequerySuggested();
             }).ConfigureAwait(false);
         }
@@ -671,6 +676,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                         : $"{_matchedCount:N0} de {_bufferedCount:N0} eventos";
                 }
                 SetHasMoreToLoad(Events.Count < _matchedCount);
+                RefreshCurrentFilterAnalysis(reset);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -859,6 +865,7 @@ public sealed class MainViewModel : ViewModelBase, IAsyncDisposable
                 return _disposeTask;
 
             _disposed = true;
+            DisposeAnalysis();
             Filters.Dispose();
             AdminElevationRequested = null;
             _exportCoordinator.Supersede();
