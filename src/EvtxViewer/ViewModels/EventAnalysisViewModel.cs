@@ -25,6 +25,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     private AnalysisScope _scope = AnalysisScope.FullLoad;
     private bool _isRefreshing;
     private bool _isInventoryRefreshing;
+    private bool _isLocalSource;
     private string _statusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
     private string _inventoryStatus = string.Empty;
     private EventAnalysisResult? _result;
@@ -113,6 +114,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         : "--";
     public bool HasLogProtectionProducts => LogProtectionProducts.Count > 0;
     public bool HasLocalInventoryProducts => LocalInventoryProducts.Count > 0;
+    public bool HasLocalInventorySection => _isLocalSource;
     public bool HasCategories => Categories.Count > 0;
     public bool HasInventoryStatus => !string.IsNullOrWhiteSpace(InventoryStatus);
 
@@ -152,6 +154,11 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         }
         IsRefreshing = true;
         IsInventoryRefreshing = false;
+        if (_isLocalSource != isLocalSource)
+        {
+            _isLocalSource = isLocalSource;
+            OnPropertyChanged(nameof(HasLocalInventorySection));
+        }
         InventoryStatus = string.Empty;
         Replace(LocalInventoryProducts, []);
         StatusText = "Atualizando analise...";
@@ -179,6 +186,11 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         _resultScope = null;
         IsRefreshing = false;
         IsInventoryRefreshing = false;
+        if (_isLocalSource)
+        {
+            _isLocalSource = false;
+            OnPropertyChanged(nameof(HasLocalInventorySection));
+        }
         StatusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
         InventoryStatus = string.Empty;
         Replace(Families, []);
