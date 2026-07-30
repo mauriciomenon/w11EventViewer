@@ -17,6 +17,9 @@
 - Exibida ao selecionar uma linha.
 - Aba "Amigavel": campos formatados + mensagem + EventData.
 - Aba "XML": XML completo do evento em texto monoespacado.
+- Botao "Documentacao Microsoft" abre Windows Update Logs para
+  `Microsoft-Windows-WindowsUpdateClient`, Windows Installer event logging para `MsiInstaller`
+  e busca Microsoft Learn para os demais providers.
 
 ### RF-04 Busca e filtro
 - Busca textual (na mensagem e no XML).
@@ -38,14 +41,22 @@
 - Dialogo de selecao de arquivo (.evtx).
 - Indicador de progresso para arquivos grandes.
 - Botao cancelar durante carregamento longo.
+- Drag and drop aceita um unico `.evtx`, confirma antes de ler e permite abrir nesta ou em nova janela.
+- A janela mantem uma unica fonte ativa. Arquivos, canais locais, hosts e caches sao identificados
+  separadamente; a barra e o titulo mostram Fonte e Host da carga ativa.
 
 ### RF-08 Analise e protecao detectada
 - A tela deve oferecer uma aba Analise ao lado de Filtros, sem mover a arvore, a grid ou os detalhes.
 - A analise deve mostrar total, escopo, pico por hora, Top EventIds, providers, familias e categorias.
 - A escolha de familia, produto ou categoria deve aplicar o mesmo filtro estruturado usado pela tela principal.
 - O usuario deve poder escolher carga completa ou filtro atual e recomecar filtros pelo mesmo comando da aba Filtros.
-- Antivirus e firewall devem vir do Windows Security Center quando suportado; produtos ausentes nao podem aparecer como opcoes fixas.
-- Um produto detectado sem eventos deve ser informativo. Um produto com eventos so pode abrir filtro se houver evidencia em um canal registrado.
+- "Protecao encontrada no log" deve vir somente de providers, canais e eventos do `CacheLoad` ativo,
+  incluindo Firewall Windows e catalogo multi-vendor de antivirus.
+- "Inventario da maquina local" usa Windows Security Center somente quando a fonte ativa e um canal local;
+  nunca aparece como evidencia de um EVTX.
+- Um produto detectado so pode abrir filtro se houver evidencia em um canal registrado.
+- Windows Update separa instalacao concluida (Event ID 19), inicio (43), falha (20) e reinicio necessario
+  (21); MSI separa instalacao, falha, remocao e reparacao ou reinstalacao (1035).
 
 ### RF-09 Exportacao do resumo
 - A aba Analise deve exportar ZIP UTF-8 sem BOM com `Resumo.csv`, `EventosPorId.csv`, `EventosPorProvider.csv`, `EventosPorHora.csv` e `EventosPorCategoria.csv`.
@@ -76,6 +87,8 @@
 - `dotnet build` com 0 warnings.
 - Tratamento explicito de: arquivo invalido, caminho inacessivel, evento corrompido, cancelamento.
 - Nenhum erro oculto (sem catch vazio).
+- Excecoes nao tratadas do Dispatcher e tarefas nao observadas sao registradas em log persistente e no
+  painel de erros quando a janela estiver disponivel.
 
 ### RNF-04 Manutenibilidade
 - Arquitetura em camadas (Core pura + App/UI separados).
@@ -93,3 +106,4 @@
 - Persistencia de filtros entre sessoes.
 - Dark mode / temas customizados.
 - Multi-idioma da UI.
+- Varios arquivos EVTX e correlacao de hosts na mesma janela.

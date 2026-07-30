@@ -60,6 +60,8 @@ Windows-specific via P/Invoke.
 - Leituras usam conexoes dedicadas, snapshot WAL e cancelamento nativo do SQLite.
 - Contagem, filtros, EventIDs, paginacao e exportacao usam a mesma consulta sobre a carga completa.
 - Arquivos usam tamanho e data de modificacao como versao de origem; canais ao vivo sempre sao relidos.
+- A chave de arquivo e `file:<caminho-canonico>`; a de canal local e `local:<maquina>:channel:<canal>`.
+  Todas as consultas usam `load_key` e `generation`, sem cruzar fontes.
 
 ### Services
 
@@ -67,7 +69,9 @@ Windows-specific via P/Invoke.
 - `EventQueryService.cs` - pagina, conta e agrega EventIDs sobre uma unica carga e filtro.
 - `CachedEventExporter.cs` - enumera o resultado completo, formata CSV/JSON/XML e troca o arquivo temporario de forma atomica.
 - `EventAnalysisService.cs` - agrega no SQLite por familia, produto, categoria, provider, EventId e hora sem materializar todos os eventos.
-- `SecurityProductInventoryService.cs` - consulta antivirus e firewall pelo Windows Security Center quando a API esta disponivel.
+- `SecurityProductInventoryService.cs` - inventario complementar de antivirus e firewall pelo Windows Security Center, apenas para canal local.
+- `MicrosoftDocumentationResolver.cs` - resolve documentacao Microsoft oficial por provider e EventId.
+- `RuntimeDiagnostics.cs` - grava excecoes nao tratadas em `%LocalAppData%\smin_event_viewer\runtime-errors.log`.
 - `AnalysisSummaryExporter.cs` - grava um ZIP temporario com cinco CSVs e usa `File.Replace` ou `File.Move` somente apos fechar o arquivo.
 
 ### App (EvtxViewer)
@@ -80,7 +84,7 @@ WPF, MVVM sem framework.
 - `ViewModels/LogTreeFactory.cs` - configuracao da arvore e filtros predefinidos.
 - `ViewModels/ViewStateModels.cs` - estado simples usado pelos bindings da tela.
 - `ViewModels/MainViewModel.cs` - mantem estado visual, geracoes cancelaveis e despacho para services.
-- `ViewModels/EventAnalysisViewModel.cs` - possui cancelamento e geracao da analise, conecta o filtro compartilhado e publica somente a consulta atual.
+- `ViewModels/EventAnalysisViewModel.cs` - fila da ultima solicitacao, cancelamento SQLite e publicacao da analise antes do inventario local lento.
 - `Views/MainWindow.xaml` - layout DockPanel + GridSplitter.
 
 ## Fluxo de dados (abrir -> filtrar -> ver)
@@ -103,14 +107,14 @@ produtos sem IDs oficiais usam somente provider e termos textuais marcados como 
 A aba `Analise` compartilha o mesmo `EventQuerySpec` da aba `Filtros`. O usuario pode
 escolher carga completa ou filtro atual, refinar por familia/produto/categoria e
 reiniciar pelo mesmo caminho de limpeza da tela principal. A arvore `Protecao detectada`
-e preenchida somente por produtos retornados pelo Windows Security Center. Um no so vira
-filtro quando ha eventos e evidencia em canal registrado; isso evita chutar fabricante ou
-canal inexistente.
+e preenchida somente por evidencia de providers, canais e eventos do `CacheLoad` ativo.
+O inventario do Windows Security Center aparece em secao separada, somente em canal local,
+e nunca cria evidencia para EVTX. Um no so vira filtro quando ha eventos e evidencia em
+canal registrado; isso evita chutar fabricante ou canal inexistente.
 
 O Windows Security Center pode estar indisponivel em Windows Server, edicoes antigas ou
-ambientes sem o servico. EVTX offline tambem pode nao conter o canal dedicado do produto.
-Nesses casos o aplicativo mostra o inventario como indisponivel ou o produto como
-informativo, sem criar um filtro enganoso.
+ambientes sem o servico. EVTX offline pode nao conter eventos de um produto instalado.
+Nesses casos o aplicativo nao completa os dados com a maquina que abriu o programa.
 
 ## Filtros suportados
 

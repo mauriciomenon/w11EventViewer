@@ -17,7 +17,10 @@ Consulte `docs/REMOTE/` para decisoes tecnicas e arquitetura.
 - Cache SQLite transacional com paginacao e filtros sobre a carga completa
 - Exportacao do resultado completo para CSV, JSON e XML
 - Aba Analise com contagem por familia, categoria, provider, EventId e hora
-- Descoberta local de antivirus e firewall pelo Windows Security Center, sem lista fixa de fabricantes
+- Evidencia de antivirus e Firewall Windows inferida do log ativo; inventario do Windows Security Center apenas em canais locais
+- Fonte e host ativos visiveis na barra e no titulo; um arquivo EVTX por janela para evitar mistura de contexto
+- Arrastar um unico EVTX pede confirmacao para abrir nesta janela ou em outra
+- Botao de documentacao Microsoft no detalhe do evento
 - Exportacao de resumo da analise em ZIP com cinco CSVs
 - Leitura dos canais locais do Windows
 
@@ -72,6 +75,12 @@ Para executar pelo codigo-fonte:
 
 ```powershell
 dotnet run --project src/EvtxViewer/EvtxViewer.csproj
+```
+
+Para abrir um arquivo pela linha de comando (um arquivo por janela):
+
+```powershell
+dotnet run --project src/EvtxViewer/EvtxViewer.csproj -- C:\Logs\arquivo.evtx
 ```
 
 Para gerar o executavel standalone:
