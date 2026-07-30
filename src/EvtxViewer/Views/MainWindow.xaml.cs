@@ -13,7 +13,9 @@ public partial class MainWindow : Window
     private bool _shutdownStarted;
     private bool _shutdownComplete;
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    public MainWindow(string? initialEvtxPath)
     {
         InitializeComponent();
         _vm = new MainViewModel();
@@ -50,6 +52,11 @@ public partial class MainWindow : Window
                         col.Visibility = toggle.IsVisible ? Visibility.Visible : Visibility.Collapsed;
                 };
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialEvtxPath))
+        {
+            Loaded += (_, _) => _vm.OpenEvtxPath(initialEvtxPath);
         }
     }
 
@@ -120,6 +127,47 @@ public partial class MainWindow : Window
         {
             _vm.FilterByIdCommand.Execute(ec);
         }
+    }
+
+    private void OnPreviewDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = GetDroppedEvtx(e.Data) is null ? DragDropEffects.None : DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        var path = GetDroppedEvtx(e.Data);
+        e.Handled = true;
+        if (path is null)
+            return;
+
+        var dialog = new EvtxDropChoiceWindow(path) { Owner = this };
+        dialog.ShowDialog();
+        switch (dialog.Choice)
+        {
+            case EvtxDropChoice.CurrentWindow:
+                _vm.OpenEvtxPath(path);
+                break;
+            case EvtxDropChoice.NewWindow:
+                _vm.OpenEvtxInNewWindow(path);
+                break;
+            case EvtxDropChoice.Cancel:
+                break;
+            default:
+                throw new ArgumentOutOfRangeException();
+        }
+    }
+
+    private static string? GetDroppedEvtx(IDataObject data)
+    {
+        if (!data.GetDataPresent(DataFormats.FileDrop)
+            || data.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } paths)
+        {
+            return null;
+        }
+
+        return MainViewModel.IsEvtxFile(paths[0]) ? paths[0] : null;
     }
 
     /// <summary>Copia todo o conteudo do Log de Erros para a area de transferencia.</summary>

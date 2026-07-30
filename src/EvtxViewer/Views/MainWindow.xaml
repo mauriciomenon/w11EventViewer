@@ -2,9 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:EvtxViewer.ViewModels"
-        Title="smin_event_viewer" Height="760" Width="1380"
+        Title="{Binding WindowTitle}" Height="760" Width="1380"
         WindowStartupLocation="CenterScreen" FontSize="13"
-        Icon="/app.ico">
+        Icon="/app.ico" AllowDrop="True"
+        PreviewDragOver="OnPreviewDragOver" Drop="OnDrop">
     <Window.Resources>
         <HierarchicalDataTemplate DataType="{x:Type vm:LogNode}" ItemsSource="{Binding Children}">
             <StackPanel Orientation="Horizontal">
@@ -75,6 +76,14 @@
             <StatusBarItem>
                 <TextBlock Text="{Binding FilterDescription, StringFormat='Filtro: {0}'}"/>
             </StatusBarItem>
+            <Separator/>
+            <StatusBarItem>
+                <TextBlock Text="{Binding ActiveSourceDisplay}"/>
+            </StatusBarItem>
+            <Separator/>
+            <StatusBarItem>
+                <TextBlock Text="{Binding ActiveHostDisplay}"/>
+            </StatusBarItem>
             <StatusBarItem DockPanel.Dock="Right" HorizontalAlignment="Right">
                 <TextBlock Text="{Binding AppVersion, StringFormat='v{0}'}" Opacity="0.6"/>
             </StatusBarItem>
@@ -83,7 +92,7 @@
         <!-- Grid principal: Logs(2/3)+IDs(1/3) | Grid | Detalhes -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="250"/>
+                <ColumnDefinition Width="270"/>
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="5"/>
@@ -413,7 +422,11 @@
 
                 <Border Grid.Row="0" Background="#FAFAFA">
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Top" Text="Detalhes do evento" FontWeight="Bold" Padding="8,4"/>
+                        <DockPanel DockPanel.Dock="Top">
+                            <Button Content="Documentacao Microsoft" Command="{Binding OpenDocumentationCommand}"
+                                    DockPanel.Dock="Right" Padding="8,2" Margin="4"/>
+                            <TextBlock Text="Detalhes do evento" FontWeight="Bold" Padding="8,4"/>
+                        </DockPanel>
                         <TabControl Padding="6">
                             <TabItem Header="Descricao">
                                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4">

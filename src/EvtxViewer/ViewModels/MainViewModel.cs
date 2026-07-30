@@ -78,7 +78,15 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public ObservableCollection<string> LogMessages { get; } = [];
     public EventFilterViewModel Filters { get; }
 
-    public EventRecord? SelectedEvent { get => _selectedEvent; set => Set(ref _selectedEvent, value); }
+    public EventRecord? SelectedEvent
+    {
+        get => _selectedEvent;
+        set
+        {
+            if (Set(ref _selectedEvent, value))
+                CommandManager.InvalidateRequerySuggested();
+        }
+    }
     public LogNode? SelectedLog { get => _selectedLog; set => Set(ref _selectedLog, value); }
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
@@ -134,6 +142,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICommand CancelLoadCommand { get; }
     public ICommand ShowAboutCommand { get; }
     public ICommand ClearLogCommand { get; }
+    public ICommand OpenDocumentationCommand { get; }
 
     public MainViewModel()
     {
@@ -178,6 +187,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             _ => IsLoading || _exportCoordinator.IsRunning);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
+        OpenDocumentationCommand = new RelayCommand(
+            _ => OpenMicrosoftDocumentation(),
+            _ => SelectedEvent is not null);
 
         BuildLogTree();
         // Pre-carrega os channels de aplicativos/servicos em background (nao trava o startup,
@@ -525,9 +537,50 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         var path = _dialogs.SelectEvtxFile();
         if (path is null) return;
-        Log($"Abrindo arquivo: {path}");
-        StartLoad(token => _reader.Read(path, token), Path.GetFileName(path),
-            LoadRequest.ForFile(path));
+        OpenEvtxPath(path);
+    }
+
+    internal static bool IsEvtxFile(string? path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && File.Exists(path)
+        && string.Equals(Path.GetExtension(path), ".evtx", StringComparison.OrdinalIgnoreCase);
+
+    internal void OpenEvtxPath(string path)
+    {
+        if (!IsEvtxFile(path))
+        {
+            Log("Arquivo EVTX invalido ou indisponivel: " + path);
+            return;
+        }
+
+        var request = LoadRequest.ForFile(path);
+        Log("Abrindo arquivo: " + request.CanonicalSource);
+        StartLoad(token => _reader.Read(request.Source, token), Path.GetFileName(request.Source), request);
+    }
+
+    internal void OpenEvtxInNewWindow(string path)
+    {
+        if (!IsEvtxFile(path))
+        {
+            Log("Arquivo EVTX invalido ou indisponivel: " + path);
+            return;
+        }
+
+        try
+        {
+            var executable = Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
+            if (!File.Exists(executable))
+                executable = Environment.ProcessPath
+                    ?? throw new FileNotFoundException("Executavel do aplicativo nao encontrado.");
+            Process.Start(new ProcessStartInfo(executable, '"' + Path.GetFullPath(path) + '"')
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Log("ERRO ao abrir nova janela: " + ex);
+        }
     }
 
     private void OpenChannelNode(object? param)
@@ -954,9 +1007,26 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         var msg = $"smin_event_viewer\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
                   "Leitor de arquivos .evtx e logs do Windows.\n" +
-                  "Filtros personalizados, export CSV/JSON, leitura ao vivo da maquina local.\n\n" +
                   "https://gitlab.com/mauricio.menon/smin_event_viewer";
         _dialogs.ShowAbout(msg);
+    }
+
+    private void OpenMicrosoftDocumentation()
+    {
+        if (SelectedEvent is not { } record)
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(MicrosoftDocumentationResolver.GetUrl(record))
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Log("ERRO ao abrir documentacao Microsoft: " + ex);
+        }
     }
 
 }

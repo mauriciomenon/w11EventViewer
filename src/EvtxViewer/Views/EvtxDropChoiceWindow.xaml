@@ -1,0 +1,19 @@
+<Window x:Class="EvtxViewer.Views.EvtxDropChoiceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Abrir arquivo EVTX" Width="500" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False" FontSize="13">
+    <Border Background="#F7F7F7" Padding="16">
+        <StackPanel>
+            <TextBlock Text="Arquivo EVTX solto no aplicativo" FontWeight="Bold" FontSize="15"/>
+            <TextBlock x:Name="FilePathText" Margin="0,8,0,12" TextWrapping="Wrap"/>
+            <TextBlock Text="O aplicativo usa um arquivo por janela para evitar mistura de contexto." TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Abrir nesta janela" Click="OnOpenCurrent" Padding="8,4"/>
+                <Button Content="Abrir em nova janela" Click="OnOpenNew" Padding="8,4" Margin="6,0,0,0"/>
+                <Button Content="Cancelar" Click="OnCancel" Padding="8,4" Margin="6,0,0,0" IsCancel="True"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>
