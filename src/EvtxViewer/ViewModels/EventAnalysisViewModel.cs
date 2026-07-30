@@ -19,9 +19,12 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     private readonly Action<string> _log;
     private readonly object _sync = new();
     private CancellationTokenSource? _cancellation;
+    private AnalysisRefreshRequest? _pendingRefresh;
+    private Task _refreshWorker = Task.CompletedTask;
     private long _generation;
     private AnalysisScope _scope = AnalysisScope.FullLoad;
     private bool _isRefreshing;
+    private bool _isInventoryRefreshing;
     private string _statusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
     private string _inventoryStatus = string.Empty;
     private EventAnalysisResult? _result;
@@ -66,7 +69,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     public ObservableCollection<AnalysisBarViewModel> EventIdBars { get; } = [];
     public ObservableCollection<AnalysisBarViewModel> ProviderBars { get; } = [];
     public ObservableCollection<AnalysisBarViewModel> HourBars { get; } = [];
-    public ObservableCollection<DetectedSecurityProductViewModel> DetectedProducts { get; } = [];
+    public ObservableCollection<DetectedSecurityProductViewModel> LogProtectionProducts { get; } = [];
+    public ObservableCollection<DetectedSecurityProductViewModel> LocalInventoryProducts { get; } = [];
 
     public ICommand UseFullLoadCommand { get; }
     public ICommand UseCurrentFilterCommand { get; }
@@ -79,6 +83,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     public bool IsFullLoad => _scope == AnalysisScope.FullLoad;
     public bool IsCurrentFilter => _scope == AnalysisScope.CurrentFilter;
     public bool IsRefreshing { get => _isRefreshing; private set => Set(ref _isRefreshing, value); }
+    public bool IsInventoryRefreshing { get => _isInventoryRefreshing; private set => Set(ref _isInventoryRefreshing, value); }
     public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
     public string InventoryStatus
     {
@@ -106,7 +111,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         .FirstOrDefault() is { Count: > 0 } item
         ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
         : "--";
-    public bool HasDetectedProducts => DetectedProducts.Count > 0;
+    public bool HasLogProtectionProducts => LogProtectionProducts.Count > 0;
+    public bool HasLocalInventoryProducts => LocalInventoryProducts.Count > 0;
     public bool HasCategories => Categories.Count > 0;
     public bool HasInventoryStatus => !string.IsNullOrWhiteSpace(InventoryStatus);
 
@@ -120,31 +126,36 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     internal Task RefreshAsync(
         CacheLoad? load,
         EventQuerySpec currentQuery,
-        IReadOnlyList<string> registeredChannels)
+        IReadOnlyList<string> registeredChannels,
+        bool isLocalSource)
     {
         ArgumentNullException.ThrowIfNull(currentQuery);
         ArgumentNullException.ThrowIfNull(registeredChannels);
-        Supersede();
         if (_disposed || load is null)
             return Task.CompletedTask;
 
-        var cancellation = new CancellationTokenSource();
-        var scope = _scope;
-        long generation;
+        Task worker;
         lock (_sync)
         {
-            generation = ++_generation;
-            _cancellation = cancellation;
+            ++_generation;
+            Cancel(_cancellation);
+            _pendingRefresh = new AnalysisRefreshRequest(
+                load,
+                currentQuery,
+                registeredChannels.ToArray(),
+                _scope,
+                _generation,
+                isLocalSource);
+            if (_refreshWorker.IsCompleted)
+                _refreshWorker = RunRefreshQueueAsync();
+            worker = _refreshWorker;
         }
         IsRefreshing = true;
+        IsInventoryRefreshing = false;
+        InventoryStatus = string.Empty;
+        Replace(LocalInventoryProducts, []);
         StatusText = "Atualizando analise...";
-        return RefreshCoreAsync(
-            load,
-            currentQuery,
-            registeredChannels.ToArray(),
-            scope,
-            generation,
-            cancellation);
+        return worker;
     }
 
     internal void Supersede()
@@ -155,6 +166,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
             ++_generation;
             cancellation = _cancellation;
             _cancellation = null;
+            _pendingRefresh = null;
         }
         Cancel(cancellation);
     }
@@ -166,6 +178,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         _resultQuery = null;
         _resultScope = null;
         IsRefreshing = false;
+        IsInventoryRefreshing = false;
         StatusText = "Analise indisponivel: carregue um log ou arquivo EVTX.";
         InventoryStatus = string.Empty;
         Replace(Families, []);
@@ -174,7 +187,8 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         Replace(EventIdBars, []);
         Replace(ProviderBars, []);
         Replace(HourBars, []);
-        Replace(DetectedProducts, []);
+        Replace(LogProtectionProducts, []);
+        Replace(LocalInventoryProducts, []);
         _updateDetectedNodes([]);
         NotifyResultChanged();
     }
@@ -190,59 +204,81 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         ExportRequested = null;
     }
 
+    private async Task RunRefreshQueueAsync()
+    {
+        while (true)
+        {
+            AnalysisRefreshRequest? request;
+            CancellationTokenSource cancellation;
+            lock (_sync)
+            {
+                request = _pendingRefresh;
+                _pendingRefresh = null;
+                if (request is null)
+                    return;
+                cancellation = new CancellationTokenSource();
+                _cancellation = cancellation;
+            }
+            await RefreshCoreAsync(request, cancellation).ConfigureAwait(false);
+        }
+    }
+
     private async Task RefreshCoreAsync(
-        CacheLoad load,
-        EventQuerySpec query,
-        IReadOnlyList<string> registeredChannels,
-        AnalysisScope scope,
-        long generation,
+        AnalysisRefreshRequest request,
         CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
         try
         {
-            var analysisTask = _analysisService.AnalyzeAsync(load, query, scope, token);
-            var inventoryTask = ReadInventoryAsync(_inventoryService.QueryAsync(token), token);
-            await Task.WhenAll(analysisTask, inventoryTask).ConfigureAwait(false);
-            var result = await analysisTask.ConfigureAwait(false);
-            var inventory = await inventoryTask.ConfigureAwait(false);
-            var products = BuildDetectedProducts(inventory, result);
-            var nodes = BuildDetectedNodes(products, registeredChannels);
+            var result = await _analysisService.AnalyzeAsync(
+                request.Load,
+                request.Query,
+                request.Scope,
+                token).ConfigureAwait(false);
+            var products = BuildLogProtectionProducts(result);
+            var nodes = BuildDetectedNodes(products, request.RegisteredChannels);
 
             await _invokeOnUiAsync(() =>
             {
-                if (!IsCurrent(generation, cancellation))
+                if (!IsCurrent(request.Generation, cancellation))
                     return;
 
                 _result = result;
-                _resultQuery = query;
-                _resultScope = scope;
+                _resultQuery = request.Query;
+                _resultScope = request.Scope;
                 Replace(Families, ToItems(result.Families, SelectFamilyCommand));
                 Replace(Products, ToItems(result.Products, SelectProductCommand));
                 Replace(Categories, ToItems(result.Categories, SelectCategoryCommand));
                 Replace(EventIdBars, ToBars(result.EventIds));
                 Replace(ProviderBars, ToBars(result.Providers));
                 Replace(HourBars, ToBars(result.Hours));
-                Replace(DetectedProducts, products);
+                Replace(LogProtectionProducts, products);
                 _updateDetectedNodes(nodes);
-                InventoryStatus = GetInventoryStatus(inventory);
+                if (!request.IsLocalSource)
+                {
+                    Replace(LocalInventoryProducts, []);
+                    InventoryStatus = string.Empty;
+                }
                 StatusText = result.ScopedCount == 0
                     ? "Nenhum evento encontrado no escopo atual."
-                    : $"{result.ScopedCount:N0} eventos no escopo {GetScopeDisplay(scope).ToLowerInvariant()}.";
+                    : $"{result.ScopedCount:N0} eventos no escopo {GetScopeDisplay(request.Scope).ToLowerInvariant()}.";
                 IsRefreshing = false;
                 NotifyResultChanged();
             }).ConfigureAwait(false);
+
+            if (request.IsLocalSource && IsGenerationCurrent(request.Generation))
+                _ = RefreshLocalInventoryAsync(request.Generation);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            await PublishCancellationAsync(generation, cancellation).ConfigureAwait(false);
+            await PublishCancellationAsync(request.Generation, cancellation).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _log("ERRO analise: " + ex);
             await _invokeOnUiAsync(() =>
             {
-                if (!IsCurrent(generation, cancellation))
+                if (!IsCurrent(request.Generation, cancellation))
                     return;
 
                 IsRefreshing = false;
@@ -253,10 +289,53 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         {
             lock (_sync)
             {
-                if (IsCurrent(generation, cancellation))
+                if (IsCurrent(request.Generation, cancellation))
                     _cancellation = null;
             }
             cancellation.Dispose();
+        }
+    }
+
+    private async Task RefreshLocalInventoryAsync(long generation)
+    {
+        try
+        {
+            await _invokeOnUiAsync(() =>
+            {
+                if (IsGenerationCurrent(generation))
+                    IsInventoryRefreshing = true;
+            }).ConfigureAwait(false);
+            var inventory = await ReadInventoryAsync(
+                _inventoryService.QueryAsync(CancellationToken.None),
+                CancellationToken.None).ConfigureAwait(false);
+            await _invokeOnUiAsync(() =>
+            {
+                if (!IsGenerationCurrent(generation))
+                    return;
+
+                Replace(LocalInventoryProducts, inventory.Products
+                    .Where(product => !string.IsNullOrWhiteSpace(product.Name))
+                    .GroupBy(product => product.ProfileId ?? product.Kind + ":" + product.Name,
+                        StringComparer.OrdinalIgnoreCase)
+                    .Select(group => new DetectedSecurityProductViewModel(group.First()))
+                    .OrderBy(product => product.Kind)
+                    .ThenBy(product => product.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray());
+                InventoryStatus = GetInventoryStatus(inventory);
+                IsInventoryRefreshing = false;
+                OnPropertyChanged(nameof(HasLocalInventoryProducts));
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log("ERRO inventario de seguranca: " + ex);
+            await _invokeOnUiAsync(() =>
+            {
+                if (!IsGenerationCurrent(generation))
+                    return;
+                InventoryStatus = "Inventario de seguranca indisponivel.";
+                IsInventoryRefreshing = false;
+            }).ConfigureAwait(false);
         }
     }
 
@@ -322,40 +401,40 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         _requestRefresh();
     }
 
-    private IReadOnlyList<DetectedSecurityProductViewModel> BuildDetectedProducts(
-        SecurityProductInventoryResult inventory,
+    private static IReadOnlyList<DetectedSecurityProductViewModel> BuildLogProtectionProducts(
         EventAnalysisResult result)
     {
-        var byProduct = result.Products.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var products = new List<DetectedSecurityProductViewModel>();
+        foreach (var product in result.Products)
+        {
+            var profile = AnalysisProfileCatalog.Products.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, product.Id, StringComparison.Ordinal));
+            if (profile is null)
+                continue;
+            products.Add(new DetectedSecurityProductViewModel(
+                profile.Id,
+                profile.DisplayName,
+                "Antivirus",
+                product.Count,
+                product.Selection,
+                result.ProductChannels.GetValueOrDefault(profile.Id, Array.Empty<string>()),
+                result.ProductProviders.GetValueOrDefault(profile.Id, Array.Empty<string>())));
+        }
         var firewall = result.Families.FirstOrDefault(item => item.Id == "firewall");
-        return inventory.Products
-            .Where(product => !string.IsNullOrWhiteSpace(product.Name))
-            .GroupBy(
-                product => product.ProfileId ?? product.Kind + ":" + product.Name,
-                StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
+        if (firewall is not null)
+        {
+            products.Add(new DetectedSecurityProductViewModel(
+                "windows-firewall",
+                "Firewall Windows",
+                "Firewall",
+                firewall.Count,
+                firewall.Selection,
+                result.FamilyChannels.GetValueOrDefault("firewall", Array.Empty<string>()),
+                Array.Empty<string>()));
+        }
+        return products
             .OrderBy(product => product.Kind)
             .ThenBy(product => product.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(product =>
-            {
-                var match = product.ProfileId is { } profileId
-                    ? byProduct.GetValueOrDefault(profileId)
-                    : product.Kind == SecurityProductKind.Firewall ? firewall : null;
-                var channels = product.ProfileId is { } id
-                    ? result.ProductChannels.GetValueOrDefault(id, Array.Empty<string>())
-                    : product.Kind == SecurityProductKind.Firewall
-                        ? result.FamilyChannels.GetValueOrDefault("firewall", Array.Empty<string>())
-                        : Array.Empty<string>();
-                var providers = product.ProfileId is { } providerId
-                    ? result.ProductProviders.GetValueOrDefault(providerId, Array.Empty<string>())
-                    : Array.Empty<string>();
-                return new DetectedSecurityProductViewModel(
-                    product,
-                    match?.Count ?? 0,
-                    match?.Selection,
-                    channels,
-                    providers);
-            })
             .ToArray();
     }
 
@@ -375,7 +454,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 ? selection is not null
                     ? $"Produto detectado. {product.EventCount:N0} eventos no escopo; clique para carregar o canal e aplicar o filtro."
                     : $"Produto detectado. {product.EventCount:N0} eventos no escopo, sem canal registrado para refinamento."
-                : "Produto detectado pelo Windows Security Center. Sem eventos nesta carga.";
+                : "Produto encontrado no log atual.";
             result.Add(new DetectedProtectionNode(product.Id, product.Name, description, selection));
         }
         return result;
@@ -508,6 +587,9 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         && generation == _generation
         && ReferenceEquals(_cancellation, cancellation);
 
+    private bool IsGenerationCurrent(long generation) =>
+        !_disposed && generation == Volatile.Read(ref _generation);
+
     private static void Replace<T>(ObservableCollection<T> target, IReadOnlyList<T> source)
     {
         target.Clear();
@@ -546,8 +628,17 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(TopEventIdDisplay));
         OnPropertyChanged(nameof(TopProviderDisplay));
         OnPropertyChanged(nameof(PeakHourDisplay));
-        OnPropertyChanged(nameof(HasDetectedProducts));
+        OnPropertyChanged(nameof(HasLogProtectionProducts));
+        OnPropertyChanged(nameof(HasLocalInventoryProducts));
         OnPropertyChanged(nameof(HasCategories));
         CommandManager.InvalidateRequerySuggested();
     }
+
+    private sealed record AnalysisRefreshRequest(
+        CacheLoad Load,
+        EventQuerySpec Query,
+        IReadOnlyList<string> RegisteredChannels,
+        AnalysisScope Scope,
+        long Generation,
+        bool IsLocalSource);
 }

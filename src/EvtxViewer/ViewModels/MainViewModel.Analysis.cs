@@ -47,7 +47,8 @@ public sealed partial class MainViewModel
         TrackTask(Analysis.RefreshAsync(
             load,
             Filters.BuildQuerySpec(),
-            GetRegisteredChannels()));
+            GetRegisteredChannels(),
+            _lastLoad?.IsLocalMachine == true));
     }
 
     private IReadOnlyList<string> GetRegisteredChannels()

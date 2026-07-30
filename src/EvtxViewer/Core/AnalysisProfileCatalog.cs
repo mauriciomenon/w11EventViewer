@@ -6,13 +6,14 @@ internal static class AnalysisProfileCatalog
 {
     private static readonly IReadOnlyList<string> NoText = Array.Empty<string>();
     private static readonly IReadOnlyList<string> LicenseTerms = Text("license", "licenca", "activation", "ativacao");
-    private static readonly IReadOnlyList<string> DefinitionTerms = Text("definition", "definitions", "signature", "assinatura");
+    private static readonly IReadOnlyList<string> DefinitionTerms = Text("definition", "definitions", "signature", "assinatura", "vaccine", "vaccines", "vacina", "vacinas");
     private static readonly IReadOnlyList<string> UpdateTerms = Text("update", "updated", "atualizacao", "atualizado");
     private static readonly IReadOnlyList<string> LoadTerms = Text("load", "loaded", "carregado", "carregamento");
     private static readonly IReadOnlyList<string> ScanTerms = Text("scan", "scanning", "verificacao", "varredura");
     private static readonly IReadOnlyList<string> DetectionTerms = Text("detection", "detected", "deteccao", "ameaca");
     private static readonly IReadOnlyList<string> QuarantineTerms = Text("quarantine", "quarantined", "quarentena");
     private static readonly IReadOnlyList<string> SupportTerms = Text("support", "supportability", "suporte");
+    private static readonly IReadOnlyList<string> HealthTerms = Text("health", "healthy", "saude", "integridade");
 
     public static IReadOnlyList<AnalysisFamilyProfile> Families { get; } = ReadOnly<AnalysisFamilyProfile>(
     [
@@ -24,7 +25,7 @@ internal static class AnalysisProfileCatalog
         new("windows-update", "Filtros de Windows Update", 60, true),
         new("application", "Filtros de Aplicativo", 70, true),
         new("software", "Filtros de Software e Instalacao", 80, true),
-        new("antivirus", "Filtros de Seguranca Windows Defender", 90, true),
+        new("antivirus", "Filtros Windows Defender e Antivirus", 90, true),
         new("firewall", "Filtros de Firewall Windows", 100, true),
         new("gpo", "Filtros de Politicas de Grupo", 110, true),
         new("performance", "Filtros de Desempenho e Recursos", 120, true),
@@ -154,14 +155,20 @@ internal static class AnalysisProfileCatalog
             Exact("network-wifi", "network", "wifi", "Wi-Fi e adaptadores sem fio", "Wi-Fi e adaptadores sem fio", "System", [4000, 4001, 4002, 4200, 4201, 4202, 4203], "Conexao/desconexao de WLAN, troca de rede, quedas de Wi-Fi."),
             Exact("network-dhcp", "network", "dhcp", "DHCP e configuracao de IP", "DHCP e configuracao de IP", "System", [1001, 1002, 1003, 1010, 1014, 50104], "Obtencao/renovacao/erro de DHCP, conflitos de IP, falhas DNS (1014)."),
             Exact("network-time", "network", "time", "Time (NTP) e sincronizacao de relogio", "Time (NTP) e sincronizacao de relogio", "System", [142, 143, 144, 145, 146, 52, 53], "Sincronizacao com servidor de hora, mudancas de horario/verao."),
-            Exact("windows-update-search", "windows-update", "search", "Busca e download de atualizacoes", "Busca e download de atualizacoes", "Setup", [1, 2, 3], "Inicio/fim de busca e download de pacotes do Windows Update (canal Setup)."),
-            Exact("windows-update-failures", "windows-update", "failures", "Falhas de instalacao", "Falhas de instalacao", "Setup", [3, 4, 5, 7], "Atualizacoes que falharam ao instalar ou exigiram reboot."),
+            ExactProvider("windows-update-installed", "windows-update", "installed", "Atualizacoes instaladas com sucesso", "Atualizacoes instaladas com sucesso", "System", "Microsoft-Windows-WindowsUpdateClient", [19], "Confirma uma instalacao registrada pelo Windows Update Client. Nao representa apenas busca ou download."),
+            ExactProvider("windows-update-install-started", "windows-update", "install-started", "Instalacao iniciada", "Instalacao iniciada", "System", "Microsoft-Windows-WindowsUpdateClient", [43], "Instalacao de atualizacao iniciada pelo Windows Update Client."),
+            ExactProvider("windows-update-install-failed", "windows-update", "install-failed", "Falha de instalacao", "Falha de instalacao", "System", "Microsoft-Windows-WindowsUpdateClient", [20], "Falha de instalacao registrada pelo Windows Update Client."),
+            ExactProvider("windows-update-restart-required", "windows-update", "restart-required", "Reinicio necessario", "Reinicio necessario", "System", "Microsoft-Windows-WindowsUpdateClient", [21], "Atualizacao instalada que requer reinicio."),
+            Exact("windows-update-search-download", "windows-update", "search-download", "Busca e download", "Busca e download de atualizacoes", "Setup", [1, 2, 3], "Busca e download de atualizacoes no canal Setup. Nao confirma instalacao."),
             Exact("application-crashes", "application", "crashes", "Travamentos e excecoes (.NET, etc)", "Travamentos e excecoes (.NET, etc)", "Application", [1000, 1001, 1002, 1023, 1026], "Aplicativos que pararam de funcionar, CLR exceptions, AppCrash."),
             Exact("application-services", "application", "services", "Erros comuns de servicos de app", "Erros comuns de servicos de app", "Application", [3000, 3001, 3002, 3003, 3004, 3005, 3333, 3334], "Erros genericos reportados por aplicativos no log Application."),
-            Exact("software-msi", "software", "msi", "Instalacao e remocao de pacotes MSI", "Instalacao e remocao de pacotes MSI", "Application", [1033, 1034, 11707, 11708, 11724, 11725, 11729, 11730], "MsiInstaller: instalacoes/remocoes concluidas ou falhas de pacotes MSI."),
+            ExactProvider("software-msi-installed", "software", "installed", "Instalacao concluida", "Instalacao concluida", "Application", "MsiInstaller", [11707], "MsiInstaller: instalacao concluida."),
+            ExactProvider("software-msi-install-failed", "software", "install-failed", "Falha de instalacao", "Falha de instalacao", "Application", "MsiInstaller", [11708], "MsiInstaller: falha de instalacao."),
+            ExactProvider("software-msi-removed", "software", "removed", "Remocao", "Remocao", "Application", "MsiInstaller", [11724], "MsiInstaller: remocao concluida."),
+            ExactProvider("software-msi-repair", "software", "repair", "Reparacao ou reinstalacao concluida", "Reparacao ou reinstalacao concluida", "Application", "MsiInstaller", [1035], "MsiInstaller: reparacao ou reinstalacao concluida."),
             Exact("software-tasks", "software", "tasks", "Tarefas agendadas (Task Scheduler)", "Tarefas agendadas (Task Scheduler)", "System", [100, 102, 103, 107, 108, 129, 130, 200, 201, 202, 329], "Tarefas agendadas iniciadas/concluidas/falhadas pelo agendador de tarefas."),
             ProductUncatalogued("antivirus-legacy-detection", "antivirus", "detection", "Deteccao de ameacas e malware", "Deteccao de ameacas e malware", "microsoft-defender", "Application", "Microsoft-Windows-Windows Defender", [1116, 1117, 1118, 1119, 1150, 1151, 2000, 2001], "Microsoft-Windows-Windows Defender: malware detectado, removido, alteracoes de estado."),
-            ProductUncatalogued("antivirus-legacy-definitions", "antivirus", "definitions", "Atualizacoes de assinatura", "Atualizacoes de assinatura", "microsoft-defender", "Application", "Microsoft-Windows-Windows Defender", [2000, 2001, 2002, 2003, 2004, 2005], "Sucesso/falha de atualizacao das assinaturas de virus do Defender."),
+            ProductUncatalogued("antivirus-legacy-definitions", "antivirus", "definitions", "Assinaturas e definicoes (vacinas)", "Assinaturas e definicoes do Defender", "microsoft-defender", "Application", "Microsoft-Windows-Windows Defender", [2000, 2001, 2002, 2003, 2004, 2005], "Sucesso/falha de atualizacao das assinaturas de virus do Defender."),
             Exact("gpo-application", "gpo", "application", "Aplicacao de politicas (GPO)", "Aplicacao de politicas (GPO)", "System", [1500, 1501, 1502, 1503, 4112, 5312, 5313, 7016], "Sucesso/falha no processamento de GPOs de computador e usuario (Group Policy)."),
             Exact("gpo-logon", "gpo", "logon", "Mapeamento de unidades e scripts de logon", "Mapeamento de unidades e scripts de logon", "System", [8192, 8193, 8194, 4099, 4112], "Scripts de logon, mapeamentos de rede aplicados via GPO."),
             Exact("performance-memory", "performance", "memory", "Esgotamento de memoria (Resource Exhaustion)", "Esgotamento de memoria (Resource Exhaustion)", "System", [2004, 2005, 2000, 2001, 2002, 2003], "Diagnosis-Performance: memoria quase esgotada, commit limit atingido."),
@@ -171,14 +178,14 @@ internal static class AnalysisProfileCatalog
             Exact("licensing-windows", "licensing", "activation", "Estado de ativacao do Windows", "Estado de ativacao do Windows", "Application", [8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199], "LicenseActivation/Spp: ativacao, KMS, status de licenca do Windows/Office."),
             ProductExact("defender-scan", "antivirus", "scan", "Verificacoes", "Verificacoes do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [1000, 1001, 1002, 2030, 2031]),
             ProductExact("defender-detection", "antivirus", "detection", "Deteccao", "Deteccao do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1116, 1117, 1118, 1119]),
-            ProductExact("defender-definitions", "antivirus", "definitions", "Definicoes", "Definicoes do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [2000, 2001, 2004, 2010, 2011, 2012, 2013]),
+            ProductExact("defender-definitions", "antivirus", "definitions", "Assinaturas e definicoes (vacinas)", "Assinaturas e definicoes do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [2000, 2001, 2004, 2010, 2011, 2012, 2013]),
             ProductExact("defender-platform", "antivirus", "platform", "Plataforma", "Plataforma do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [2002, 2003, 2004, 2005, 2006, 2007]),
             ProductExact("defender-cloud", "antivirus", "cloud", "Cloud", "Cloud do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [2020, 2021, 2050]),
             ProductExact("defender-support", "antivirus", "support", "Suporte", "Suporte do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [2040, 2041, 2042]),
             ProductExact("defender-health", "antivirus", "health", "Saude", "Saude do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [1150, 1151, 3002, 3007, 5000, 5001, 5004, 5007, 5008, 5009, 5010, 5011, 5012, 5013]),
             ProductExact("defender-expiration", "antivirus", "expiration", "Expiracao", "Expiracao do Defender", "microsoft-defender", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-Windows Defender", [5100, 5101]),
             ProductExact("antimalware-detection", "antivirus", "detection", "Deteccao", "Deteccao Microsoft Antimalware", "microsoft-antimalware", "System", "Microsoft Antimalware", [1116, 1117, 1118, 1119]),
-            ProductExact("symantec-definitions", "antivirus", "definitions", "Definicoes", "Definicoes Symantec Endpoint Protection", "symantec", "Application", ["Symantec Antivirus", "Symantec AntiVirus"], [40, 74, 80]),
+            ProductExact("symantec-definitions", "antivirus", "definitions", "Assinaturas e definicoes (vacinas)", "Assinaturas e definicoes Symantec Endpoint Protection", "symantec", "Application", ["Symantec Antivirus", "Symantec AntiVirus"], [40, 74, 80]),
             ProductExact("symantec-sonar", "antivirus", "sonar", "SONAR", "SONAR Symantec Endpoint Protection", "symantec", "Application", ["Symantec Antivirus", "Symantec AntiVirus"], [73]),
             ProductExact("firewall-blocked", "firewall", "blocked", "Bloqueados", "Firewall: conexoes bloqueadas", null, "Security", "Microsoft-Windows-Security-Auditing", [5031, 5152, 5153, 5155, 5157, 5159]),
             ProductExact("firewall-allowed", "firewall", "allowed", "Permitidos", "Firewall: conexoes permitidas", null, "Security", "Microsoft-Windows-Security-Auditing", [5154, 5156, 5158]),
@@ -197,13 +204,14 @@ internal static class AnalysisProfileCatalog
     private static void AddTextualRules(List<AnalysisEventRule> rules, AnalysisProductProfile product)
     {
         AddTextualRule(rules, product, "license", "Licenca", LicenseTerms);
-        AddTextualRule(rules, product, "definitions", "Definicoes", DefinitionTerms);
+        AddTextualRule(rules, product, "definitions", "Assinaturas e definicoes (vacinas)", DefinitionTerms);
         AddTextualRule(rules, product, "update", "Atualizacao", UpdateTerms);
         AddTextualRule(rules, product, "load", "Carregamento", LoadTerms);
         AddTextualRule(rules, product, "scan", "Verificacao", ScanTerms);
         AddTextualRule(rules, product, "detection", "Deteccao", DetectionTerms);
         AddTextualRule(rules, product, "quarantine", "Quarentena", QuarantineTerms);
         AddTextualRule(rules, product, "support", "Suporte", SupportTerms);
+        AddTextualRule(rules, product, "health", "Saude", HealthTerms);
     }
 
     private static void AddTextualRule(List<AnalysisEventRule> rules, AnalysisProductProfile product, string categoryId, string categoryName, IReadOnlyList<string> terms) =>
@@ -217,6 +225,12 @@ internal static class AnalysisProfileCatalog
         string categoryName, string displayName, string channelName, int[] eventIds, string description) =>
         new(id, familyId, categoryId, categoryName, displayName, null, channelName, NoText,
             Ids(eventIds), NoText, AnalysisConfidence.Exact, true, description);
+
+    private static AnalysisEventRule ExactProvider(string id, string familyId, string categoryId,
+        string categoryName, string displayName, string channelName, string provider,
+        int[] eventIds, string description) =>
+        new(id, familyId, categoryId, categoryName, displayName, null, channelName,
+            Text(provider), Ids(eventIds), NoText, AnalysisConfidence.Exact, true, description);
 
     private static AnalysisEventRule Uncatalogued(string id, string familyId, string categoryId,
         string categoryName, string displayName, string channelName, int[] eventIds, string description) =>

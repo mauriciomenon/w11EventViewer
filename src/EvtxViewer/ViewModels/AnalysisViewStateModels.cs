@@ -45,11 +45,29 @@ public sealed class AnalysisBarViewModel
 public sealed class DetectedSecurityProductViewModel
 {
     internal DetectedSecurityProductViewModel(
-        SecurityProductInfo product,
+        string id,
+        string name,
+        string kind,
         int eventCount,
         AnalysisPresetSelection? selection,
         IReadOnlyList<string> evidenceChannels,
         IReadOnlyList<string> evidenceProviders)
+    {
+        Id = id;
+        Name = name;
+        Kind = kind;
+        StateDisplay = "Evidencia no log";
+        SignatureDisplay = "Providers e canais do arquivo ou log ativo";
+        EventCount = eventCount;
+        HasEvents = eventCount > 0;
+        Selection = selection;
+        EvidenceChannels = evidenceChannels;
+        EvidenceProviders = evidenceProviders;
+    }
+
+    internal DetectedSecurityProductViewModel(
+        SecurityProductInfo product,
+        int eventCount = 0)
     {
         Id = product.ProfileId ?? product.Kind.ToString().ToLowerInvariant() + ":" + product.Name;
         Name = product.Name;
@@ -72,9 +90,9 @@ public sealed class DetectedSecurityProductViewModel
         IsDefault = product.IsDefault;
         EventCount = eventCount;
         HasEvents = eventCount > 0;
-        Selection = selection;
-        EvidenceChannels = evidenceChannels;
-        EvidenceProviders = evidenceProviders;
+        Selection = null;
+        EvidenceChannels = Array.Empty<string>();
+        EvidenceProviders = Array.Empty<string>();
     }
 
     public string Id { get; }
