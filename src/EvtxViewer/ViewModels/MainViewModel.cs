@@ -352,7 +352,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         _currentCacheLoad = null;
         _currentLoadComplete = false;
         ActiveSourceDisplay = "Fonte: " + request.SourceDisplay;
-        ActiveHostDisplay = "Host: carregando";
+        ActiveHostDisplay = request.IsLocalMachine
+            ? "Host: " + Environment.MachineName
+            : "Host: carregando";
         ClearLoadedState();
         IsLoading = true;
         Progress = 0;
@@ -839,6 +841,12 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         if (!Equals(load, _currentCacheLoad))
             return;
+
+        if (_lastLoad?.IsLocalMachine == true)
+        {
+            ActiveHostDisplay = "Host: " + Environment.MachineName;
+            return;
+        }
 
         try
         {
