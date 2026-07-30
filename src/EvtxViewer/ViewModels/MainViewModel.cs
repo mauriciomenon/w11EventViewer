@@ -64,6 +64,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
     private EventRecord? _selectedEvent;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
+    private string _activeSourceDisplay = "Fonte: nao selecionada";
+    private string _activeHostDisplay = "Host: nao informado";
     private string _filterDescription = "sem filtro";
     private bool _isLoading;
     private int _progress;
@@ -80,6 +82,25 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public LogNode? SelectedLog { get => _selectedLog; set => Set(ref _selectedLog, value); }
 
     public string StatusText { get => _statusText; set => Set(ref _statusText, value); }
+    public string ActiveSourceDisplay
+    {
+        get => _activeSourceDisplay;
+        private set
+        {
+            if (Set(ref _activeSourceDisplay, value))
+                OnPropertyChanged(nameof(WindowTitle));
+        }
+    }
+    public string ActiveHostDisplay
+    {
+        get => _activeHostDisplay;
+        private set
+        {
+            if (Set(ref _activeHostDisplay, value))
+                OnPropertyChanged(nameof(WindowTitle));
+        }
+    }
+    public string WindowTitle => $"smin_event_viewer - {ActiveSourceDisplay.Replace("Fonte: ", string.Empty, StringComparison.Ordinal)} - {ActiveHostDisplay.Replace("Host: ", string.Empty, StringComparison.Ordinal)}";
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
     public bool IsLoading { get => _isLoading; set => Set(ref _isLoading, value); }
     public int Progress { get => _progress; set => Set(ref _progress, value); }
@@ -180,14 +201,14 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         {
             Log($"Restaurando ultimo log: {source}");
             StartLoad(token => _reader.ReadChannel(source, token), source,
-                new LoadRequest { Kind = LoadKind.Channel, Source = source });
+                LoadRequest.ForLocalChannel(source));
             return true;
         }
         if (kind == LoadKind.File && File.Exists(source))
         {
             Log($"Restaurando ultimo arquivo: {source}");
             StartLoad(token => _reader.Read(source, token), Path.GetFileName(source),
-                new LoadRequest { Kind = LoadKind.File, Source = source });
+                LoadRequest.ForFile(source));
             return true;
         }
         return false;
@@ -318,13 +339,15 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         _lastLoad = request;
         _currentCacheLoad = null;
         _currentLoadComplete = false;
+        ActiveSourceDisplay = "Fonte: " + request.SourceDisplay;
+        ActiveHostDisplay = "Host: carregando";
         ClearLoadedState();
         IsLoading = true;
         Progress = 0;
         StatusText = $"Carregando: {label}...";
         CommandManager.InvalidateRequerySuggested();
 
-        var loadKey = $"{request.Kind}:{request.Source}";
+        var loadKey = request.CacheKey;
         var sourceVersion = GetSourceVersion(request);
         _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
 
@@ -343,6 +366,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                 _currentCacheLoad = cachedLoad;
                 _currentLoadComplete = true;
                 IsLoading = false;
+                UpdateActiveHost(cachedLoad);
                 Log($"Cache-hit {loadKey}. Sem releitura.");
                 RefreshFilter();
                 RefreshCompletedAnalysis();
@@ -388,6 +412,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
                 _currentCacheLoad = result.Load;
                 _currentLoadComplete = true;
+                UpdateActiveHost(result.Load);
                 IsLoading = false;
                 Progress = result.Count;
                 SetBufferedCount(result.Count);
@@ -502,7 +527,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (path is null) return;
         Log($"Abrindo arquivo: {path}");
         StartLoad(token => _reader.Read(path, token), Path.GetFileName(path),
-            new LoadRequest { Kind = LoadKind.File, Source = path });
+            LoadRequest.ForFile(path));
     }
 
     private void OpenChannelNode(object? param)
@@ -517,7 +542,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (!string.IsNullOrEmpty(node.Description))
             Log("Desc: " + node.Description);
         StartLoad(token => _reader.ReadChannel(channel, token), channel,
-            new LoadRequest { Kind = LoadKind.Channel, Source = channel, FilterIds = node.FilterIds });
+            LoadRequest.ForLocalChannel(channel) with { FilterIds = node.FilterIds });
     }
 
     internal void ApplyAnalysisSelection(LogNode node)
@@ -536,12 +561,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
 
         StartLoad(token => _reader.ReadChannel(channels[0], token), channels[0],
-            new LoadRequest
-            {
-                Kind = LoadKind.Channel,
-                Source = channels[0],
-                AnalysisSelection = preset
-            });
+            LoadRequest.ForLocalChannel(channels[0]) with { AnalysisSelection = preset });
     }
 
     /// <summary>Carrega o log System da maquina local (botao "Maquina local").</summary>
@@ -550,7 +570,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         const string channel = "System";
         Log("Carregando maquina local: " + channel);
         StartLoad(token => _reader.ReadChannel(channel, token), channel,
-            new LoadRequest { Kind = LoadKind.Channel, Source = channel });
+            LoadRequest.ForLocalChannel(channel));
     }
 
     /// <summary>Recarrega a ultima carga (botao "Atualizar").</summary>
@@ -760,6 +780,28 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
         var file = new FileInfo(request.Source);
         return $"{file.Length}:{file.LastWriteTimeUtc.Ticks}";
+    }
+
+    private void UpdateActiveHost(CacheLoad load)
+    {
+        if (!Equals(load, _currentCacheLoad))
+            return;
+
+        try
+        {
+            var hosts = _cache.GetDistinctMachineNames(load);
+            ActiveHostDisplay = hosts.Count switch
+            {
+                0 => "Host: nao informado",
+                1 => "Host: " + hosts[0],
+                _ => "Hosts no arquivo: " + hosts.Count
+            };
+        }
+        catch (Exception ex)
+        {
+            ActiveHostDisplay = "Host: nao informado";
+            Log("ERRO ao identificar host da fonte: " + ex.Message);
+        }
     }
 
     private void SetBufferedCount(int value)

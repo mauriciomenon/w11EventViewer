@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
 
@@ -110,12 +111,44 @@ public enum LogNodeAction
     Informational
 }
 
-public sealed class LoadRequest
+public sealed record LoadRequest
 {
     public LoadKind Kind { get; init; }
     public string Source { get; init; } = string.Empty;
+    public string CanonicalSource { get; init; } = string.Empty;
+    public string SourceDisplay { get; init; } = string.Empty;
+    public string CacheKey { get; init; } = string.Empty;
+    public bool IsLocalMachine { get; init; }
     public string? FilterIds { get; init; }
     internal AnalysisPresetSelection? AnalysisSelection { get; init; }
+
+    public static LoadRequest ForFile(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        return new LoadRequest
+        {
+            Kind = LoadKind.File,
+            Source = fullPath,
+            CanonicalSource = fullPath,
+            SourceDisplay = "Arquivo: " + Path.GetFileName(fullPath),
+            CacheKey = "file:" + fullPath,
+            IsLocalMachine = false
+        };
+    }
+
+    public static LoadRequest ForLocalChannel(string channel)
+    {
+        var canonicalChannel = channel.Trim();
+        return new LoadRequest
+        {
+            Kind = LoadKind.Channel,
+            Source = canonicalChannel,
+            CanonicalSource = canonicalChannel,
+            SourceDisplay = "Maquina local: " + canonicalChannel,
+            CacheKey = $"local:{Environment.MachineName}:channel:{canonicalChannel}",
+            IsLocalMachine = true
+        };
+    }
 }
 
 public enum LoadKind

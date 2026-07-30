@@ -323,6 +323,41 @@ public sealed class EventCache : IDisposable
         return result;
     }
 
+    public IReadOnlyList<string> GetDistinctMachineNames(
+        CacheLoad load,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var connection = OpenReadConnection();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        EnsureCompleted(connection, load, transaction);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT DISTINCT TRIM(machine)
+            FROM events
+            WHERE load_key=$loadKey
+              AND generation=$generation
+              AND TRIM(machine) <> ''
+            ORDER BY TRIM(machine) COLLATE ORDINAL_NOCASE
+            """;
+        AddLoadParameters(command, load);
+
+        var machines = new List<string>();
+        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
+        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
+        {
+            while (TranslateCancellation(reader.Read, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                machines.Add(reader.GetString(0));
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return machines;
+    }
+
     internal IReadOnlyList<EventAnalysisSignal> AggregateAnalysisSignals(
         CacheLoad load,
         EventQuerySpec? query = null,
