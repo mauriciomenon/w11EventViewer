@@ -329,7 +329,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         "application-service:" + channel.ToUpperInvariant();
 
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
-    private void StartLoad(
+    internal void StartLoad(
         Func<CancellationToken, IEnumerable<EventRecord>> producer,
         string label,
         LoadRequest request,
@@ -446,8 +446,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            lock (_operationSync)
-                _queryCts?.Cancel();
+            CancelQueryOf(cts);
             await InvokeOnUiAsync(() =>
             {
                 if (!IsCurrentLoad(generation, cts))
@@ -463,8 +462,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            lock (_operationSync)
-                _queryCts?.Cancel();
+            CancelQueryOf(cts);
             await InvokeOnUiAsync(() => HandleLoadFailure(ex, label, generation, cts))
                 .ConfigureAwait(false);
         }
@@ -476,6 +474,16 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                     _loadCts = null;
                 cts.Dispose();
             }
+        }
+    }
+
+    /// <summary>Cancela a consulta so se a carga ainda for a atual; a consulta pode ser de outra fonte.</summary>
+    private void CancelQueryOf(CancellationTokenSource loadCts)
+    {
+        lock (_operationSync)
+        {
+            if (ReferenceEquals(_loadCts, loadCts))
+                _queryCts?.Cancel();
         }
     }
 

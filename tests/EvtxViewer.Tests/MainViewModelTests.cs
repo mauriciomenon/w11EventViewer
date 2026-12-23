@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
@@ -40,7 +41,7 @@ public sealed class WpfDispatcherFixture : IDisposable
 /// <summary>Contratos de carga do MainViewModel, com cache temporario e sem ler log da maquina.</summary>
 public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, IDisposable
 {
-    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
 
     private readonly Dispatcher _dispatcher;
     private readonly string _tempDir;
@@ -123,5 +124,47 @@ public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, ID
             Assert.Equal(
                 expectedSource,
                 await _dispatcher.InvokeAsync(() => viewModel.ActiveSourceDisplay)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Carga_antiga_encerrada_nao_cancela_consulta_do_arquivo_em_cache(bool oldLoadFails)
+    {
+        // Muitos eventos e ordenacao por mensagem: a consulta ainda roda quando a carga antiga termina.
+        var cached = CreateCachedFile("cache.evtx", 20_000, "PC-A");
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+
+        IEnumerable<EventRecord> OldLoad(CancellationToken token)
+        {
+            started.Set();
+            release.Wait(WaitLimit, CancellationToken.None);
+            if (oldLoadFails)
+                throw new IOException("falha da carga antiga");
+            token.ThrowIfCancellationRequested();
+            yield break;
+        }
+
+        await WithViewModelAsync(restoreLastLoad: false, async viewModel =>
+        {
+            await _dispatcher.InvokeAsync(() =>
+            {
+                viewModel.ApplySort(nameof(EventRecord.Message), ListSortDirection.Ascending);
+                viewModel.StartLoad(OldLoad, "antiga", LoadRequest.ForFile(cached) with
+                {
+                    CacheKey = "file:antiga"
+                });
+            });
+            Assert.True(started.Wait(WaitLimit));
+
+            await _dispatcher.InvokeAsync(() =>
+            {
+                viewModel.OpenEvtxPath(cached);
+                release.Set();
+            });
+
+            await WaitUntilAsync(() => viewModel.Events.Count > 0, "grade preenchida pelo cache");
+        });
     }
 }
