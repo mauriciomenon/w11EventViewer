@@ -50,6 +50,7 @@ Windows-specific via P/Invoke.
 
 - `Native/NativeWevtapi.cs` - assinaturas P/Invoke: EvtQuery, EvtNext, EvtFormatMessage, EvtRender, EvtClose, EvtSeek. Constantes.
 - `EvtxReader.cs` - leitura streaming em lotes de 256. Fecha todos os handles em cancelamento/erro e reutiliza metadata de cada provider durante a carga.
+  Cada lote e decodificado em paralelo (ate 8 trabalhadores, um processador fica livre), com um cache de metadata por trabalhador; o resultado entra pelo indice do lote, o que mantem a ordem do arquivo. So a thread do leitor chama `EvtNext` e fecha handles.
   `EvtxReadException.ErrorCode` leva o codigo Win32 da falha; a oferta de elevacao usa `IsAccessDenied` (codigo 5), nao o texto da mensagem, que muda com o idioma do Windows.
 - `EventAnalysisSignal.cs` - sinal agregado (log, provider, EventID, nivel, hora, contagem) que o Storage devolve e o Services classifica. Fica no Core para o Storage nao referenciar Services.
 

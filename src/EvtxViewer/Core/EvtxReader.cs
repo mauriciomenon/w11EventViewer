@@ -50,7 +50,14 @@ public sealed class EvtxReader
         try
         {
             var buffer = new IntPtr[BatchSize];
-            using var publisherMetadata = new PublisherMetadataCache();
+            var records = new EventRecord?[BatchSize];
+            using var publisherMetadata = new PublisherMetadataPool();
+            var decodeOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Clamp(
+                    Environment.ProcessorCount - ReservedProcessors, 1, MaxDecodeWorkers),
+                CancellationToken = ct,
+            };
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -70,31 +77,19 @@ public sealed class EvtxReader
 
                 try
                 {
-                    for (var i = 0; i < returned; i++)
+                    var count = checked((int)returned);
+                    DecodeBatch(buffer, records, count, publisherMetadata, decodeOptions);
+                    for (var i = 0; i < count; i++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        var eventHandle = buffer[i];
-                        buffer[i] = IntPtr.Zero;
-                        EventRecord? record = null;
-                        try
-                        {
-                            record = BuildRecord(eventHandle, publisherMetadata);
-                        }
-                        catch (EvtxRecordException ex)
-                        {
-                            Trace.WriteLine("Registro EVTX ignorado: " + ex.Message);
-                        }
-                        finally
-                        {
-                            if (eventHandle != IntPtr.Zero)
-                                NativeWevtapi.EvtClose(eventHandle);
-                        }
+                        var record = records[i];
                         if (record is not null)
                             yield return record;
                     }
                 }
                 finally
                 {
+                    Array.Clear(records);
                     for (var i = 0; i < returned; i++)
                     {
                         if (buffer[i] == IntPtr.Zero)
@@ -108,6 +103,64 @@ public sealed class EvtxReader
         finally
         {
             NativeWevtapi.EvtClose(query);
+        }
+    }
+
+    // Um processador fica livre para a escrita no cache e para a tela.
+    private const int ReservedProcessors = 1;
+    private const int MaxDecodeWorkers = 8;
+
+    /// <summary>
+    /// Decodifica o lote em paralelo: EvtRender e EvtFormatMessage sao o custo da leitura. Cada
+    /// trabalhador usa um cache de metadata proprio; o resultado entra pelo indice, o que mantem
+    /// a ordem do arquivo. So a thread do leitor chama EvtNext e fecha os handles.
+    /// </summary>
+    private static void DecodeBatch(
+        IntPtr[] handles,
+        EventRecord?[] records,
+        int count,
+        PublisherMetadataPool publisherMetadata,
+        ParallelOptions options)
+    {
+        try
+        {
+            Parallel.For(
+                0, count, options, publisherMetadata.Rent,
+                (i, _, metadata) =>
+                {
+                    try
+                    {
+                        records[i] = BuildRecord(handles[i], metadata);
+                    }
+                    catch (EvtxRecordException ex)
+                    {
+                        Trace.WriteLine("Registro EVTX ignorado: " + ex.Message);
+                    }
+                    return metadata;
+                },
+                publisherMetadata.Return);
+        }
+        catch (AggregateException ex)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo
+                .Capture(ex.Flatten().InnerExceptions[0]).Throw();
+        }
+    }
+
+    /// <summary>Caches de metadata vivos a leitura inteira; cada um serve um trabalhador por vez.</summary>
+    private sealed class PublisherMetadataPool : IDisposable
+    {
+        private readonly System.Collections.Concurrent.ConcurrentBag<PublisherMetadataCache> _idle = [];
+
+        public PublisherMetadataCache Rent() =>
+            _idle.TryTake(out var cache) ? cache : new PublisherMetadataCache();
+
+        public void Return(PublisherMetadataCache cache) => _idle.Add(cache);
+
+        public void Dispose()
+        {
+            while (_idle.TryTake(out var cache))
+                cache.Dispose();
         }
     }
 
@@ -210,33 +263,46 @@ public sealed class EvtxReader
         };
     }
 
+    // Cabe o XML e a mensagem da grande maioria dos eventos; o buffer cresce quando a API pede mais.
+    private const int InitialTextBufferChars = 8192;
+
+    // EvtRender mede o buffer em bytes; EvtFormatMessage, em caracteres.
+    private const uint BytesPerChar = sizeof(char);
+
+    // Um buffer por thread, reaproveitado entre eventos: uma chamada nativa por texto em vez de
+    // sonda de tamanho + leitura. RenderString e TryFormatMessage copiam para string antes de voltar.
+    [ThreadStatic]
+    private static char[]? t_textBuffer;
+
+    private static char[] TextBuffer => t_textBuffer ??= new char[InitialTextBufferChars];
+
+    private static char[] GrowTextBuffer(uint neededChars) =>
+        t_textBuffer = new char[checked((int)neededChars)];
+
     private static string? RenderString(IntPtr fragment, uint flags)
     {
-        NativeWevtapi.EvtRender(IntPtr.Zero, fragment, flags, 0, IntPtr.Zero, out uint needed, out _);
-        int err = Marshal.GetLastWin32Error();
-        if (needed == 0)
-            return err == 0 ? null : throw new Win32Exception(err);
-
-        var ptr = Marshal.AllocHGlobal((int)needed);
-        try
+        var buffer = TextBuffer;
+        if (!RenderInto(fragment, flags, buffer, out var usedBytes))
         {
-            if (!NativeWevtapi.EvtRender(IntPtr.Zero, fragment, flags, needed, ptr,
-                    out _, out _))
+            int err = Marshal.GetLastWin32Error();
+            if (err != (int)NativeWevtapi.ErrorInsufficientBuffer || usedBytes == 0)
+                throw new Win32Exception(err);
+            buffer = GrowTextBuffer(usedBytes / BytesPerChar + 1);
+            if (!RenderInto(fragment, flags, buffer, out usedBytes))
                 throw NativeWevtapi.LastError();
+        }
 
-            // wevtapi render Unicode: (needed / 2) - 1 chars (sem o null terminator).
-            int charCount = (int)(needed / 2) - 1;
-            if (charCount <= 0)
-                return string.Empty;
-            var chars = new char[charCount];
-            Marshal.Copy(ptr, chars, 0, charCount);
-            return new string(chars);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(ptr);
-        }
+        if (usedBytes == 0)
+            return null;
+        // wevtapi render Unicode: (bytes / 2) - 1 chars (sem o null terminator).
+        int charCount = checked((int)(usedBytes / BytesPerChar)) - 1;
+        return charCount <= 0 ? string.Empty : new string(buffer, 0, charCount);
     }
+
+    private static bool RenderInto(IntPtr fragment, uint flags, char[] buffer, out uint usedBytes) =>
+        NativeWevtapi.EvtRender(
+            IntPtr.Zero, fragment, flags, checked((uint)buffer.Length * BytesPerChar), buffer,
+            out usedBytes, out _);
 
     private static string? TryFormatMessage(
         IntPtr eventHandle,
@@ -251,20 +317,19 @@ public sealed class EvtxReader
             if (metadataHandle == IntPtr.Zero)
                 return null;
 
-            NativeWevtapi.EvtFormatMessage(metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
-                NativeWevtapi.EvtFormatMessageEvent, 0, null, out uint needed);
-            if (needed == 0)
-                return null;
-            var buffer = new char[needed];
-            if (NativeWevtapi.EvtFormatMessage(
-                    metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
-                    NativeWevtapi.EvtFormatMessageEvent,
-                    (uint)buffer.Length, buffer, out _))
+            var buffer = TextBuffer;
+            if (!FormatInto(metadataHandle, eventHandle, buffer, out var usedChars))
             {
-                var length = checked((int)needed) - 1;
-                return length <= 0 ? null : new string(buffer, 0, length);
+                if (Marshal.GetLastWin32Error() != (int)NativeWevtapi.ErrorInsufficientBuffer
+                    || usedChars == 0)
+                    return null;
+                buffer = GrowTextBuffer(usedChars);
+                if (!FormatInto(metadataHandle, eventHandle, buffer, out usedChars))
+                    return null;
             }
-            return null;
+
+            var length = checked((int)usedChars) - 1;
+            return length <= 0 ? null : new string(buffer, 0, length);
         }
         catch (Exception ex)
         {
@@ -273,6 +338,12 @@ public sealed class EvtxReader
             return null;
         }
     }
+
+    private static bool FormatInto(
+        IntPtr metadataHandle, IntPtr eventHandle, char[] buffer, out uint usedChars) =>
+        NativeWevtapi.EvtFormatMessage(
+            metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
+            NativeWevtapi.EvtFormatMessageEvent, (uint)buffer.Length, buffer, out usedChars);
 
     private sealed class PublisherMetadataCache : IDisposable
     {

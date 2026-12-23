@@ -87,9 +87,9 @@ internal static class NativeWevtapi
         IntPtr context,
         IntPtr fragment,
         uint flags,
-        uint bufferUsed,
-        IntPtr buffer,
-        out uint bufferUsedOut,
+        uint bufferSizeBytes,
+        [Out] char[]? buffer,
+        out uint bufferUsedBytes,
         out uint propertyCount);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
