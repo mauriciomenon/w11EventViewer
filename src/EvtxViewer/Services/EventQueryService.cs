@@ -48,14 +48,12 @@ internal sealed class EventQueryService(EventCache cache)
         var rawCount = cache.Count(
             load,
             cancellationToken: cancellationToken);
-        var matchedCount = cache.Count(
-            load,
-            query,
-            cancellationToken);
         var eventIds = cache.CountEventIds(
             load,
             query,
             cancellationToken);
+        // Os grupos por EventID somam o total filtrado: uma varredura a menos com o mesmo filtro.
+        var matchedCount = eventIds.Sum(entry => entry.Count);
         cancellationToken.ThrowIfCancellationRequested();
         return new EventQueryResult(
             rawCount,

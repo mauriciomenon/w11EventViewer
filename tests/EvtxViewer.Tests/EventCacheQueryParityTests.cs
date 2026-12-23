@@ -116,6 +116,51 @@ public sealed class EventCacheQueryParityTests : IDisposable
     }
 
     [Fact]
+    public void AnalysisSignals_GroupByLogProviderEventLevelAndHour()
+    {
+        var expected = Source
+            .GroupBy(record => (
+                record.LogName, record.ProviderName, record.EventId, record.Level, record.TimeCreated.Hour))
+            .Select(group => new EventAnalysisSignal(
+                group.Key.LogName,
+                group.Key.ProviderName,
+                group.Key.EventId,
+                group.Key.Level,
+                group.Key.Hour,
+                group.Count()))
+            .ToHashSet();
+
+        var actual = _cache.AggregateAnalysisSignals(_load);
+
+        Assert.Equal(expected.Count, actual.Count);
+        Assert.Equal(expected, actual.ToHashSet());
+        Assert.Contains(actual, signal => signal.Hour > 0);
+    }
+
+    [Fact]
+    public void PageAfter_WalksTheWholeResultInSortOrder()
+    {
+        const int pageSize = 37;
+        var spec = Cases["busca na mensagem"];
+        var sort = new EventSort(EventSortField.ProviderName, Descending: true);
+        var expected = _cache.Enumerate(_load, spec, sort).Select(record => record.RecordId).ToArray();
+
+        var paged = new List<long>();
+        EventPageCursor? cursor = null;
+        while (true)
+        {
+            var (records, next) = _cache.PageAfter(_load, cursor, pageSize, spec, sort);
+            if (records.Count == 0)
+                break;
+            paged.AddRange(records.Select(record => record.RecordId));
+            cursor = next;
+        }
+
+        Assert.True(expected.Length > pageSize);
+        Assert.Equal(expected, paged);
+    }
+
+    [Fact]
     public void Cases_AreNotTrivial()
     {
         // Um caso que devolve tudo ou nada nao distingue filtro certo de filtro ignorado.
