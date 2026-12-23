@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace EvtxViewer.Tests;
@@ -11,6 +12,7 @@ namespace EvtxViewer.Tests;
 public sealed class LayerRulesTests
 {
     private const string SolutionFile = "w11EventViewer.sln";
+    private const string RootNamespace = "EvtxViewer.";
     private const string Wpf = "System.Windows";
 
     public static TheoryData<string, string[]> Rules() => new()
@@ -37,10 +39,19 @@ public sealed class LayerRulesTests
             from name in forbidden
             where line.Contains(name + ".", StringComparison.Ordinal)
                 || line.Contains(name + ";", StringComparison.Ordinal)
+                || IsRelativeReference(line, name)
             select $"{Path.GetFileName(file)}: {line.Trim()}";
 
         Assert.Empty(violations);
     }
+
+    /// <summary>
+    /// Dentro de <c>namespace EvtxViewer.Storage</c>, <c>Services.Tipo</c> compila como
+    /// <c>EvtxViewer.Services.Tipo</c>: o nome curto da camada tambem conta.
+    /// </summary>
+    private static bool IsRelativeReference(string line, string name) =>
+        name.StartsWith(RootNamespace, StringComparison.Ordinal)
+        && Regex.IsMatch(line, $@"(?<![\w.]){Regex.Escape(name[RootNamespace.Length..])}\.[A-Z]");
 
     private static string FindRepositoryRoot()
     {

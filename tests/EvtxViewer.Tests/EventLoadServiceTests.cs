@@ -16,6 +16,10 @@ public sealed class EventLoadServiceTests : IDisposable
     private const int RecordCount = 2500;
     private const string LoadKey = "test:source";
     private const string SourceVersion = "v1";
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
+
+    // Tempo dado a uma carga que devolveria cedo demais para ela aparecer terminada.
+    private static readonly TimeSpan StillRunningProbe = TimeSpan.FromMilliseconds(300);
 
     private readonly string _directory = Path.Combine(
         Path.GetTempPath(), "w11EventViewer-tests-" + Guid.NewGuid().ToString("N"));
@@ -103,6 +107,47 @@ public sealed class EventLoadServiceTests : IDisposable
 
         Assert.True(readerStopped);
         Assert.Null(_cache.TryGetCompletedLoad(LoadKey, SourceVersion));
+    }
+
+    [Fact]
+    public async Task LoadAsync_Cancellation_DoesNotReturnWhileTheReaderIsStillStopping()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var readerStopping = new ManualResetEventSlim();
+        using var letReaderStop = new ManualResetEventSlim();
+
+        IEnumerable<EventRecord> Endless(CancellationToken token)
+        {
+            try
+            {
+                for (var id = 1; ; id++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    yield return Record(id);
+                }
+            }
+            finally
+            {
+                // O leitor real fecha os handles nativos aqui; o teste o segura neste ponto.
+                readerStopping.Set();
+                letReaderStop.Wait(WaitLimit);
+            }
+        }
+
+        var load = LoadAsync(
+            Endless,
+            count =>
+            {
+                if (count >= 2000)
+                    cancellation.Cancel();
+            },
+            cancellation.Token);
+
+        Assert.True(readerStopping.Wait(WaitLimit));
+        Assert.NotSame(load, await Task.WhenAny(load, Task.Delay(StillRunningProbe)));
+
+        letReaderStop.Set();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => load);
     }
 
     private Task<EventLoadResult> LoadAsync(
