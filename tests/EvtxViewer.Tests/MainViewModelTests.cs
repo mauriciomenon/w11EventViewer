@@ -169,6 +169,35 @@ public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, ID
     }
 
     [Fact]
+    public async Task Host_do_arquivo_e_lido_fora_da_thread_da_tela_e_so_vale_para_a_carga_atual()
+    {
+        // O segundo arquivo e bem maior: o host do primeiro fica pronto enquanto o segundo ainda e lido.
+        var first = CreateCachedFile("primeiro.evtx", 1, "PC-A");
+        var second = CreateCachedFile("segundo.evtx", 20_000, "PC-B");
+        var published = new List<string>();
+
+        await WithViewModelAsync(restoreLastLoad: false, async viewModel =>
+        {
+            viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.ActiveHostDisplay))
+                    published.Add(viewModel.ActiveHostDisplay);
+            };
+
+            await _dispatcher.InvokeAsync(() =>
+            {
+                viewModel.OpenEvtxPath(first);
+                viewModel.OpenEvtxPath(second);
+                Assert.Equal("Host: carregando", viewModel.ActiveHostDisplay);
+            });
+
+            await WaitUntilAsync(() => viewModel.ActiveHostDisplay == "Host: PC-B", "host do segundo arquivo");
+        });
+
+        Assert.DoesNotContain("Host: PC-A", published);
+    }
+
+    [Fact]
     public async Task Atualizar_arquivo_apagado_encerra_a_carga_com_erro()
     {
         var path = CreateCachedFile("apagado.evtx", 1, "PC-A");

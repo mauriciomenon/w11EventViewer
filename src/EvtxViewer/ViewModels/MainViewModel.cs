@@ -875,10 +875,18 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             return;
         }
 
+        TrackTask(ReadActiveHostAsync(load));
+    }
+
+    /// <summary>Varre a carga fora da thread da UI; o resultado de uma carga substituida e descartado.</summary>
+    private async Task ReadActiveHostAsync(CacheLoad load)
+    {
+        string display;
+        string? error = null;
         try
         {
-            var hosts = _cache.GetDistinctMachineNames(load);
-            ActiveHostDisplay = hosts.Count switch
+            var hosts = await Task.Run(() => _cache.GetDistinctMachineNames(load)).ConfigureAwait(false);
+            display = hosts.Count switch
             {
                 0 => UnknownHostDisplay,
                 1 => "Host: " + hosts[0],
@@ -887,9 +895,19 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            ActiveHostDisplay = UnknownHostDisplay;
-            Log("ERRO ao identificar host da fonte: " + ex.Message);
+            display = UnknownHostDisplay;
+            error = ex.Message;
         }
+
+        await InvokeOnUiAsync(() =>
+        {
+            if (_disposed || !Equals(load, _currentCacheLoad))
+                return;
+
+            ActiveHostDisplay = display;
+            if (error is not null)
+                Log("ERRO ao identificar host da fonte: " + error);
+        }).ConfigureAwait(false);
     }
 
     private void SetBufferedCount(int value)
