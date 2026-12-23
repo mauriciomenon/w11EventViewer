@@ -112,3 +112,58 @@ Registro de decisoes arquiteturais (ADR-lite). Cada decisao traz contexto, opcoe
 - `README.md` na raiz (porta de entrada).
 
 **Rationale:** separacao fisica e mais robusta que regras de "nao committar isto".
+
+---
+
+## D-07 Carga: decodificacao paralela e gravacao concorrente (0.9.0)
+
+**Contexto:** a carga de 30 mil eventos levava 8 s. O perfil por etapa mostrou `EvtNext` em 0,2 s,
+`EvtRender` e o parse do XML em cerca de 10% e `EvtFormatMessage` em cerca de 90% do tempo de decodificacao.
+
+**Decisao:**
+
+- Cada lote de 256 e decodificado com ate 8 trabalhadores; o resultado entra pelo indice e a ordem do arquivo se mantem.
+- Handles de metadata por provider sao divididos entre os trabalhadores; um handle serve um trabalhador por vez.
+- O leitor enche um canal limitado e a gravacao no SQLite corre ao mesmo tempo.
+- Nao feito, com medida: trocar `XDocument` por `XmlReader` (o parse e menos de 10% do tempo, dividido entre os
+  trabalhadores); buffer reaproveitado sozinho nao mudou o tempo.
+- Nao feito, por risco: esquema novo do cache com id inteiro de carga (a gravacao deixou de ser o gargalo) e
+  cache de modelo de mensagem por provider e EventID para evitar `EvtFormatMessage` (maior ganho possivel, mas o
+  texto pode divergir do que o Windows formata).
+
+**Rationale:** paralelizar o que domina o tempo e manter o resultado identico. O modo `checksum` do
+`EvtxSmokeTest` compara todos os campos de todos os eventos; mudanca no leitor so entra com o mesmo resultado.
+
+---
+
+## D-08 Camadas num assembly so, conferidas por teste (0.9.0)
+
+**Contexto:** Core, Storage, Services, ViewModels e Views sao pastas do mesmo projeto; o compilador nao barra
+uma importacao para cima. Havia duas quebras: Storage importava Services e Services abria dialogos WPF.
+
+**Decisao:** manter um assembly e conferir a ordem das camadas em `LayerRulesTests`. Dialogos ficam em Views
+atras de `IEventDialogs`.
+
+**Rationale:** separar em varios projetos custaria mais que o problema; o teste falha na mesma hora em que a
+quebra entra.
+
+---
+
+## D-09 Evento sem mensagem e registro ignorado (0.9.0)
+
+**Contexto:** a grade mostra "(sem mensagem)" em 1.277 de 30.088 eventos de um `Application.evtx` e em 173 de
+36.949 de um `System.evtx`. Medido por causa: o provider nao tem metadata registrada na maquina (1.277 e 17) ou
+`EvtFormatMessage` devolve o erro 15033, recurso do idioma ausente (156, de um provider so; a tentativa em
+en-US falha com o erro 15100). Registro com XML ilegivel saia da carga sem aviso na tela.
+
+**Decisao:**
+
+- `EvtFormatMessage` com erro 15029, 15030 ou 15031 (marcador sem valor no modelo) entrega o texto, e o leitor o
+  usa, como faz `NativeWrapper.cs` do `System.Diagnostics.EventLog` do .NET. Nenhum evento dos arquivos medidos
+  cai nesse caso.
+- O leitor conta os registros ignorados e avisa no painel de log ao fim da leitura.
+- Nao feito: montar um texto substituto com os dados do evento quando o provider nao tem metadata, como faz o
+  Visualizador de Eventos do Windows. Muda o texto de cerca de 4% dos eventos do `Application` e o resultado da
+  busca; e decisao de produto.
+
+**Rationale:** o que a API entrega aparece; o que falta fica visivel e contado, sem texto inventado.
