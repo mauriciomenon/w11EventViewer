@@ -73,7 +73,7 @@ Windows-specific via P/Invoke.
 - Cargas canceladas ou substituidas nao contaminam a geracao publicada.
 - Staging usa owner, heartbeat e lease de 6 horas; manutencao a cada 30 minutos remove abandono expirado.
 - Leituras usam conexoes dedicadas, snapshot WAL e cancelamento nativo do SQLite; toda leitura passa por `LoadRead` (conexao, transacao, carga conferida e comando com o filtro).
-- `ClearCompletedLoads` (menu Arquivo > Limpar cache) apaga as cargas concluidas, menos a que esta na tela, e devolve o espaco ao sistema; cargas em andamento ficam.
+- `ClearCompletedLoads` (menu Arquivo > Limpar cache) apaga as cargas concluidas, menos a que esta na tela, e devolve o espaco ao sistema; cargas em andamento ficam. O trabalho anda em passos (2.000 eventos, 2.048 paginas) com o lock do cache solto entre eles: a tela usa o mesmo lock ao abrir um log e espera um passo, nao a limpeza inteira.
 - O filtro em SQL (`EventCacheQuery`) e o filtro em memoria (`EventQuerySpec.Matches`) sao comparados caso a caso em `EventCacheQueryParityTests`.
 - Contagem, filtros, EventIDs, paginacao e exportacao usam a mesma consulta sobre a carga completa.
 - Arquivos usam tamanho e data de modificacao como versao de origem; canais ao vivo sempre sao relidos.

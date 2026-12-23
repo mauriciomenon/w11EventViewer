@@ -159,11 +159,30 @@ en-US falha com o erro 15100). Registro com XML ilegivel saia da carga sem aviso
 **Decisao:**
 
 - `EvtFormatMessage` com erro 15029, 15030 ou 15031 (marcador sem valor no modelo) entrega o texto, e o leitor o
-  usa, como faz `NativeWrapper.cs` do `System.Diagnostics.EventLog` do .NET. Nenhum evento dos arquivos medidos
-  cai nesse caso.
+  usa, como faz `NativeWrapper.cs` do `System.Diagnostics.EventLog` do .NET. Em 631 mil eventos de 253 canais da
+  maquina de desenvolvimento esse caso nao trouxe texto nenhuma vez (2 eventos com o erro 15031, sem texto); a
+  maior causa de evento sem mensagem ali e o erro 15028, mensagem que o provider nao define (104.700 eventos).
 - O leitor conta os registros ignorados e avisa no painel de log ao fim da leitura.
 - Nao feito: montar um texto substituto com os dados do evento quando o provider nao tem metadata, como faz o
   Visualizador de Eventos do Windows. Muda o texto de cerca de 4% dos eventos do `Application` e o resultado da
   busca; e decisao de produto.
 
 **Rationale:** o que a API entrega aparece; o que falta fica visivel e contado, sem texto inventado.
+
+---
+
+## D-10 Limpar cache em passos (0.9.0)
+
+**Contexto:** o cache tem um lock unico de escrita, e a tela o usa ao abrir um log (`SetMeta` e
+`TryGetCompletedLoad` em `StartLoad`). Medido com 8 cargas e 451 MiB, com o notebook na bateria: a limpeza
+segurava o lock 20 s, e quem abrisse um log nesse intervalo ficava com a janela parada o mesmo tempo.
+
+**Decisao:** `ClearCompletedLoads` tira as cargas de `loads` de uma vez e depois apaga os eventos orfaos e devolve
+as paginas livres em passos (2.000 eventos, 2.048 paginas), soltando o lock entre eles. Na mesma medicao a pior
+espera caiu para 0,37 s e a limpeza inteira passou de 20 s para 29 s. A abertura do cache ja apaga eventos
+orfaos, entao uma limpeza interrompida termina na proxima abertura.
+
+**Nao feito:** tirar da thread da tela as duas chamadas ao cache em `StartLoad`. Resolve a espera na origem, mas
+muda o fim sincrono da falha de preparo e do cache-hit, que os testes de `MainViewModelTests` fixam.
+
+**Rationale:** a limpeza roda em segundo plano e pode demorar mais; a janela nao pode parar.
