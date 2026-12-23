@@ -33,7 +33,6 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _queryCts;
     private Task _activeLoadTask = Task.CompletedTask;
-    private Task _activeQueryTask = Task.CompletedTask;
     private Task _channelsLoadTask = Task.CompletedTask;
     private readonly object _tasksSync = new();
     private readonly object _operationSync = new();
@@ -58,6 +57,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private EventSort _sort = new();
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
+    private const int MaxLogMessages = 500;
     private const string UnknownHostDisplay = "Host: nao informado";
     /// <summary>Espera entre o fim de uma consulta sem resultado e a proxima, enquanto a carga cresce.</summary>
     internal static readonly TimeSpan LoadingQueryInterval = TimeSpan.FromSeconds(1);
@@ -250,7 +250,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                 return;
             var stamp = DateTime.Now.ToString("HH:mm:ss");
             LogMessages.Insert(0, $"[{stamp}] {msg}");
-            if (LogMessages.Count > 500) LogMessages.RemoveAt(LogMessages.Count - 1);
+            if (LogMessages.Count > MaxLogMessages) LogMessages.RemoveAt(LogMessages.Count - 1);
         });
     }
 
@@ -733,7 +733,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
         FilterDescription = query.Description();
         _queryInProgress = true;
-        _activeQueryTask = TrackTask(RunQueryAsync(
+        TrackTask(RunQueryAsync(
             load, loadGeneration, queryGeneration, cts,
             query, sort, cursor, reset));
     }

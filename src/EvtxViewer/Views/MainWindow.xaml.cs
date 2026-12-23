@@ -13,8 +13,6 @@ public partial class MainWindow : Window
     private bool _shutdownStarted;
     private bool _shutdownComplete;
 
-    public MainWindow() : this(null) { }
-
     public MainWindow(string? initialEvtxPath)
     {
         InitializeComponent();
