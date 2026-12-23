@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -111,9 +112,9 @@ public sealed class EvtxReader
     private const int MaxDecodeWorkers = 8;
 
     /// <summary>
-    /// Decodifica o lote em paralelo: EvtRender e EvtFormatMessage sao o custo da leitura. Cada
-    /// trabalhador usa um cache de metadata proprio; o resultado entra pelo indice, o que mantem
-    /// a ordem do arquivo. So a thread do leitor chama EvtNext e fecha os handles.
+    /// Decodifica o lote em paralelo: EvtFormatMessage e o custo da leitura (cerca de 90% no
+    /// perfil medido). O resultado entra pelo indice, o que mantem a ordem do arquivo. So a
+    /// thread do leitor chama EvtNext e fecha os handles de evento.
     /// </summary>
     private static void DecodeBatch(
         IntPtr[] handles,
@@ -124,21 +125,17 @@ public sealed class EvtxReader
     {
         try
         {
-            Parallel.For(
-                0, count, options, publisherMetadata.Rent,
-                (i, _, metadata) =>
+            Parallel.For(0, count, options, i =>
+            {
+                try
                 {
-                    try
-                    {
-                        records[i] = BuildRecord(handles[i], metadata);
-                    }
-                    catch (EvtxRecordException ex)
-                    {
-                        Trace.WriteLine("Registro EVTX ignorado: " + ex.Message);
-                    }
-                    return metadata;
-                },
-                publisherMetadata.Return);
+                    records[i] = BuildRecord(handles[i], publisherMetadata);
+                }
+                catch (EvtxRecordException ex)
+                {
+                    Trace.WriteLine("Registro EVTX ignorado: " + ex.Message);
+                }
+            });
         }
         catch (AggregateException ex)
         {
@@ -147,20 +144,66 @@ public sealed class EvtxReader
         }
     }
 
-    /// <summary>Caches de metadata vivos a leitura inteira; cada um serve um trabalhador por vez.</summary>
+    /// <summary>
+    /// Handles de metadata por provider, vivos a leitura inteira e divididos entre os
+    /// trabalhadores. Um handle serve um trabalhador por vez (a API nao documenta uso concorrente
+    /// do mesmo handle); so se abre outro handle do mesmo provider quando todos os abertos estao
+    /// em uso. Abrir metadata e caro e nao escala entre threads: com um cache por trabalhador,
+    /// cada provider era aberto uma vez por trabalhador.
+    /// </summary>
     private sealed class PublisherMetadataPool : IDisposable
     {
-        private readonly System.Collections.Concurrent.ConcurrentBag<PublisherMetadataCache> _idle = [];
+        // Limite de handles abertos; ao chegar nele, os ociosos sao fechados e reabertos sob demanda.
+        private const int MaxOpenHandles = 512;
 
-        public PublisherMetadataCache Rent() =>
-            _idle.TryTake(out var cache) ? cache : new PublisherMetadataCache();
+        private readonly ConcurrentDictionary<string, ProviderHandles> _providers =
+            new(StringComparer.OrdinalIgnoreCase);
+        private int _open;
 
-        public void Return(PublisherMetadataCache cache) => _idle.Add(cache);
-
-        public void Dispose()
+        /// <summary>Devolve IntPtr.Zero quando o provider nao tem metadata nesta maquina.</summary>
+        public IntPtr Rent(string provider)
         {
-            while (_idle.TryTake(out var cache))
-                cache.Dispose();
+            var handles = _providers.GetOrAdd(provider, static _ => new ProviderHandles());
+            if (handles.Idle.TryPop(out var handle))
+                return handle;
+            if (handles.Unavailable)
+                return IntPtr.Zero;
+            if (Volatile.Read(ref _open) >= MaxOpenHandles)
+                CloseIdle();
+
+            handle = NativeWevtapi.EvtOpenPublisherMetadata(IntPtr.Zero, provider, null, 0, 0);
+            if (handle == IntPtr.Zero)
+                handles.Unavailable = true;
+            else
+                Interlocked.Increment(ref _open);
+            return handle;
+        }
+
+        public void Return(string provider, IntPtr handle)
+        {
+            if (_providers.TryGetValue(provider, out var handles))
+                handles.Idle.Push(handle);
+        }
+
+        public void Dispose() => CloseIdle();
+
+        private void CloseIdle()
+        {
+            foreach (var handles in _providers.Values)
+            {
+                while (handles.Idle.TryPop(out var handle))
+                {
+                    NativeWevtapi.EvtClose(handle);
+                    Interlocked.Decrement(ref _open);
+                }
+            }
+        }
+
+        private sealed class ProviderHandles
+        {
+            public ConcurrentStack<IntPtr> Idle { get; } = new();
+
+            public volatile bool Unavailable;
         }
     }
 
@@ -219,7 +262,7 @@ public sealed class EvtxReader
 
     private static EventRecord BuildRecord(
         IntPtr eventHandle,
-        PublisherMetadataCache publisherMetadata)
+        PublisherMetadataPool publisherMetadata)
     {
         string? xml;
         try
@@ -307,29 +350,36 @@ public sealed class EvtxReader
     private static string? TryFormatMessage(
         IntPtr eventHandle,
         string provider,
-        PublisherMetadataCache publisherMetadata)
+        PublisherMetadataPool publisherMetadata)
     {
         if (string.IsNullOrEmpty(provider))
             return null;
         try
         {
-            var metadataHandle = publisherMetadata.Get(provider);
+            var metadataHandle = publisherMetadata.Rent(provider);
             if (metadataHandle == IntPtr.Zero)
                 return null;
 
-            var buffer = TextBuffer;
-            if (!FormatInto(metadataHandle, eventHandle, buffer, out var usedChars))
+            try
             {
-                if (Marshal.GetLastWin32Error() != (int)NativeWevtapi.ErrorInsufficientBuffer
-                    || usedChars == 0)
-                    return null;
-                buffer = GrowTextBuffer(usedChars);
-                if (!FormatInto(metadataHandle, eventHandle, buffer, out usedChars))
-                    return null;
-            }
+                var buffer = TextBuffer;
+                if (!FormatInto(metadataHandle, eventHandle, buffer, out var usedChars))
+                {
+                    if (Marshal.GetLastWin32Error() != (int)NativeWevtapi.ErrorInsufficientBuffer
+                        || usedChars == 0)
+                        return null;
+                    buffer = GrowTextBuffer(usedChars);
+                    if (!FormatInto(metadataHandle, eventHandle, buffer, out usedChars))
+                        return null;
+                }
 
-            var length = checked((int)usedChars) - 1;
-            return length <= 0 ? null : new string(buffer, 0, length);
+                var length = checked((int)usedChars) - 1;
+                return length <= 0 ? null : new string(buffer, 0, length);
+            }
+            finally
+            {
+                publisherMetadata.Return(provider, metadataHandle);
+            }
         }
         catch (Exception ex)
         {
@@ -344,59 +394,6 @@ public sealed class EvtxReader
         NativeWevtapi.EvtFormatMessage(
             metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
             NativeWevtapi.EvtFormatMessageEvent, (uint)buffer.Length, buffer, out usedChars);
-
-    private sealed class PublisherMetadataCache : IDisposable
-    {
-        private const int Capacity = 128;
-        private readonly Dictionary<string, CacheEntry> _entries =
-            new(StringComparer.OrdinalIgnoreCase);
-        private readonly LinkedList<string> _usage = [];
-
-        public IntPtr Get(string provider)
-        {
-            if (_entries.TryGetValue(provider, out var existing))
-            {
-                _usage.Remove(existing.Node);
-                _usage.AddLast(existing.Node);
-                return existing.Handle;
-            }
-
-            if (_entries.Count >= Capacity)
-                RemoveLeastRecentlyUsed();
-
-            var handle = NativeWevtapi.EvtOpenPublisherMetadata(
-                IntPtr.Zero, provider, null, 0, 0);
-            var node = _usage.AddLast(provider);
-            _entries.Add(provider, new CacheEntry(handle, node));
-            return handle;
-        }
-
-        public void Dispose()
-        {
-            foreach (var entry in _entries.Values)
-            {
-                if (entry.Handle != IntPtr.Zero)
-                    NativeWevtapi.EvtClose(entry.Handle);
-            }
-            _entries.Clear();
-            _usage.Clear();
-        }
-
-        private void RemoveLeastRecentlyUsed()
-        {
-            var node = _usage.First;
-            if (node is null)
-                return;
-
-            _usage.RemoveFirst();
-            if (!_entries.Remove(node.Value, out var entry))
-                return;
-            if (entry.Handle != IntPtr.Zero)
-                NativeWevtapi.EvtClose(entry.Handle);
-        }
-
-        private sealed record CacheEntry(IntPtr Handle, LinkedListNode<string> Node);
-    }
 }
 
 public sealed class EvtxReadException(string message, int errorCode = 0) : Exception(message)
