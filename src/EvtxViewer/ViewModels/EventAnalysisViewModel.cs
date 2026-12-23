@@ -227,7 +227,12 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 request = _pendingRefresh;
                 _pendingRefresh = null;
                 if (request is null)
+                {
+                    // Libera a vaga ainda dentro do lock: a tarefa so vira IsCompleted depois,
+                    // e um pedido nesse intervalo ficaria na fila sem ninguem para atender.
+                    _refreshWorker = Task.CompletedTask;
                     return;
+                }
                 cancellation = new CancellationTokenSource();
                 _cancellation = cancellation;
             }
