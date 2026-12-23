@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     public MainWindow(string? initialEvtxPath)
     {
         InitializeComponent();
-        _vm = new MainViewModel();
+        _vm = new MainViewModel(restoreLastLoad: !MainViewModel.IsEvtxFile(initialEvtxPath));
         DataContext = _vm;
 
         // CommandBinding global na janela: ApplicationCommands.Copy copia o texto

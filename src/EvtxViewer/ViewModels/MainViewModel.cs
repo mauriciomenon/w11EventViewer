@@ -144,9 +144,14 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICommand ClearLogCommand { get; }
     public ICommand OpenDocumentationCommand { get; }
 
-    public MainViewModel()
+    public MainViewModel(bool restoreLastLoad)
+        : this(new EventCache(EventCacheLocation.GetDefaultPath()), restoreLastLoad)
     {
-        _cache = new EventCache(EventCacheLocation.GetDefaultPath());
+    }
+
+    internal MainViewModel(EventCache cache, bool restoreLastLoad)
+    {
+        _cache = cache;
         _exportCoordinator = new EventExportCoordinator(
             new CachedEventExporter(_cache),
             new AnalysisSummaryExporter(),
@@ -197,7 +202,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         // elimina o caminho faulted do expandir do no).
         LoadAppServiceLogs();
         // Restaura o ultimo log. Quando nao ha estado salvo, abre System uma unica vez.
-        if (!RestoreLastLog())
+        // Com arquivo inicial a janela nao restaura: a carga seria cancelada em seguida e
+        // descartaria no cache a carga ativa que outra janela tem do mesmo log.
+        if (restoreLastLoad && !RestoreLastLog())
             LoadLocalMachine();
     }
 
