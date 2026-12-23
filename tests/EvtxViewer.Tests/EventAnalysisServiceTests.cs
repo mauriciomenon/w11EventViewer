@@ -47,6 +47,32 @@ public sealed class EventAnalysisServiceTests : IDisposable
         Assert.All(result.Products, item => Assert.Equal(item.Count, CountInGrid(load, item.Selection!)));
     }
 
+    [Fact]
+    public async Task Categorias_MesmoIdEmFamiliasDiferentes_FicamEmLinhasSeparadas()
+    {
+        const string update = "Microsoft-Windows-WindowsUpdateClient";
+        var load = Load(
+            Record("System", update, 19),
+            Record("System", update, 19),
+            Record("Application", "MsiInstaller", 11707),
+            Record("System", update, 20),
+            Record("Application", "MsiInstaller", 11708),
+            Record("Application", "MsiInstaller", 11708),
+            Record("Application", "MsiInstaller", 11708));
+
+        var result = await AnalyzeAsync(load);
+
+        Assert.Equal(
+            [
+                ("Falha de instalacao - Filtros de Software e Instalacao", 3),
+                ("Atualizacoes instaladas com sucesso", 2),
+                ("Falha de instalacao - Filtros de Windows Update", 1),
+                ("Instalacao concluida", 1)
+            ],
+            result.Categories.Select(item => (item.DisplayName, item.Count)));
+        Assert.All(result.Categories, item => Assert.Equal(item.Count, CountInGrid(load, item.Selection!)));
+    }
+
     private Task<EventAnalysisResult> AnalyzeAsync(CacheLoad load) =>
         new EventAnalysisService(_cache).AnalyzeAsync(
             load,

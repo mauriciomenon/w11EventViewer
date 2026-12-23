@@ -48,7 +48,7 @@ internal sealed class EventAnalysisService
             StringComparer.Ordinal);
         var categoryRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var categoryNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var categoryNames = new Dictionary<string, (string FamilyId, string Name)>(StringComparer.Ordinal);
         var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productProviders = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
@@ -72,9 +72,10 @@ internal sealed class EventAnalysisService
 
             foreach (var rule in matchingRules)
             {
-                Add(categoryCounts, rule.CategoryId, signal.Count);
-                categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                AddRule(categoryRules, rule.CategoryId, rule, signal.Provider);
+                var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
+                Add(categoryCounts, categoryKey, signal.Count);
+                categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
+                AddRule(categoryRules, categoryKey, rule, signal.Provider);
             }
 
             if (product is null)
@@ -94,8 +95,9 @@ internal sealed class EventAnalysisService
 
             if (!matchingRules.Any(rule => rule.FamilyId == "antivirus"))
                 Add(familyCounts, "antivirus", signal.Count);
-            Add(categoryCounts, GeneralCategoryId, signal.Count);
-            categoryNames.TryAdd(GeneralCategoryId, GeneralCategoryName);
+            var generalKey = CategoryKey("antivirus", GeneralCategoryId);
+            Add(categoryCounts, generalKey, signal.Count);
+            categoryNames.TryAdd(generalKey, ("antivirus", GeneralCategoryName));
         }
 
         AddTextualCounts(
@@ -147,7 +149,7 @@ internal sealed class EventAnalysisService
         Dictionary<string, Dictionary<string, HashSet<string>>> productRules,
         Dictionary<string, Dictionary<string, HashSet<string>>> categoryRules,
         Dictionary<string, int> categoryCounts,
-        Dictionary<string, string> categoryNames,
+        Dictionary<string, (string FamilyId, string Name)> categoryNames,
         Dictionary<string, HashSet<string>> familyChannels,
         Dictionary<string, HashSet<string>> productChannels,
         Dictionary<string, HashSet<string>> productProviders,
@@ -190,9 +192,10 @@ internal sealed class EventAnalysisService
                     if (count == 0)
                         continue;
 
-                    Add(categoryCounts, rule.CategoryId, count);
-                    categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                    AddRule(categoryRules, rule.CategoryId, rule, provider);
+                    var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
+                    Add(categoryCounts, categoryKey, count);
+                    categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
+                    AddRule(categoryRules, categoryKey, rule, provider);
                     AddRule(familyRules, rule.FamilyId, rule, provider);
                     AddRule(productRules, product.Id, rule, provider);
                     AddChannel(familyChannels, rule.FamilyId, logName);
@@ -305,21 +308,36 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildCategories(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, string> names,
-        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
-        counts
+        IReadOnlyDictionary<string, (string FamilyId, string Name)> names,
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules)
+    {
+        // Nome igual em familias diferentes leva o nome da familia, senao as linhas ficam indistinguiveis.
+        var repeatedNames = names.Values
+            .GroupBy(category => category.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return counts
             .Where(pair => pair.Value > 0)
-            .Select(pair => new AnalysisCount(
-                pair.Key,
-                names[pair.Key],
-                pair.Value,
-                BuildSelection(
+            .Select(pair =>
+            {
+                var (familyId, name) = names[pair.Key];
+                var displayName = repeatedNames.Contains(name)
+                    ? name + " - " + AnalysisProfileCatalog.Families.Single(family => family.Id == familyId).DisplayName
+                    : name;
+                return new AnalysisCount(
                     pair.Key,
-                    names[pair.Key],
-                    positiveRules.GetValueOrDefault(pair.Key))))
+                    displayName,
+                    pair.Value,
+                    BuildSelection(
+                        pair.Key,
+                        displayName,
+                        positiveRules.GetValueOrDefault(pair.Key)));
+            })
             .OrderByDescending(item => item.Count)
             .ThenBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
 
     private static IReadOnlyList<AnalysisCount> BuildProviders(
         IReadOnlyList<EventAnalysisSignal> signals,
@@ -440,6 +458,10 @@ internal sealed class EventAnalysisService
             displayName,
             Array.AsReadOnly(rules));
     }
+
+    /// <summary>O id da categoria so e unico dentro da familia.</summary>
+    private static string CategoryKey(string familyId, string categoryId) =>
+        familyId + "/" + categoryId;
 
     private static void Add(Dictionary<string, int> counts, string id, int count) =>
         counts[id] = checked(counts.GetValueOrDefault(id) + count);
