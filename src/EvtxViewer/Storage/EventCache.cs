@@ -903,46 +903,45 @@ public sealed class EventCache : IDisposable
             throw new InvalidOperationException("A carga de cache ainda nao foi concluida.");
     }
 
-    private void CleanupCompletedLoads(CacheLoad? currentLoad = null)
+    /// <summary>
+    /// Apaga todas as cargas concluidas, menos <paramref name="keep"/> (a que esta na tela), e
+    /// devolve o espaco ao sistema. Cargas em andamento, desta janela ou de outra, ficam.
+    /// </summary>
+    /// <returns>Quantas cargas sairam do cache.</returns>
+    public int ClearCompletedLoads(CacheLoad? keep)
+    {
+        lock (_sync)
+        {
+            var before = CountCompletedLoads();
+            CleanupCompletedLoads(keep, retained: 0, AllFreePages);
+            return before - CountCompletedLoads();
+        }
+    }
+
+    private int CountCompletedLoads()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM loads";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    // Paginas livres devolvidas ao sistema por limpeza de rotina; 0 devolve todas.
+    private const int VacuumPagesPerCleanup = 256;
+    private const int AllFreePages = 0;
+
+    private void CleanupCompletedLoads(
+        CacheLoad? currentLoad = null,
+        int retained = RetainedLoads,
+        int vacuumPages = VacuumPagesPerCleanup)
     {
         using (var transaction = _connection.BeginTransaction())
         {
             RemoveExpiredActiveLoads(transaction);
             using var command = _connection.CreateCommand();
             command.Transaction = transaction;
+            // Primeiro saem de loads as cargas alem da retencao; depois, os eventos que ficaram
+            // sem carga concluida nem em andamento.
             command.CommandText = """
-                DELETE FROM events
-                WHERE NOT EXISTS (
-                      SELECT 1
-                      FROM loads
-                      WHERE loads.load_key=events.load_key
-                        AND loads.generation=events.generation
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM active_loads
-                      WHERE active_loads.load_key=events.load_key
-                        AND active_loads.generation=events.generation
-                  );
-
-                DELETE FROM events
-                WHERE (load_key, generation) IN (
-                    SELECT load_key, generation
-                    FROM (
-                        SELECT load_key, generation,
-                               ROW_NUMBER() OVER (
-                                   ORDER BY completed_order DESC, load_key, generation
-                               ) AS retention_position
-                        FROM loads
-                    )
-                    WHERE retention_position > $retained
-                      AND NOT (
-                          $protectCurrent=1
-                          AND load_key=$currentLoadKey
-                          AND generation=$currentGeneration
-                      )
-                );
-
                 DELETE FROM loads
                 WHERE (load_key, generation) IN (
                     SELECT load_key, generation
@@ -960,8 +959,22 @@ public sealed class EventCache : IDisposable
                           AND generation=$currentGeneration
                       )
                 );
+
+                DELETE FROM events
+                WHERE NOT EXISTS (
+                      SELECT 1
+                      FROM loads
+                      WHERE loads.load_key=events.load_key
+                        AND loads.generation=events.generation
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM active_loads
+                      WHERE active_loads.load_key=events.load_key
+                        AND active_loads.generation=events.generation
+                  );
                 """;
-            command.Parameters.AddWithValue("$retained", RetainedLoads);
+            command.Parameters.AddWithValue("$retained", retained);
             command.Parameters.AddWithValue(
                 "$protectCurrent", currentLoad is null ? 0 : 1);
             command.Parameters.AddWithValue(
@@ -973,9 +986,9 @@ public sealed class EventCache : IDisposable
         }
 
         using var maintenance = _connection.CreateCommand();
-        maintenance.CommandText = """
+        maintenance.CommandText = $"""
             PRAGMA wal_checkpoint(TRUNCATE);
-            PRAGMA incremental_vacuum(256);
+            PRAGMA incremental_vacuum({vacuumPages});
             """;
         maintenance.ExecuteNonQuery();
     }

@@ -27,7 +27,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private readonly EvtxReader _reader = new();
     private readonly EventCache _cache;
     private readonly EventExportCoordinator _exportCoordinator;
-    private readonly EventDialogService _dialogs = new();
+    private readonly IEventDialogs _dialogs;
     private readonly EventLoadService _loadService;
     private readonly EventQueryService _queryService;
     private CancellationTokenSource? _loadCts;
@@ -58,6 +58,11 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
     private const int MaxLogMessages = 500;
+    private const string ClearCacheTitle = "Limpar cache";
+    private const string ClearCacheQuestion =
+        "Apagar do cache todos os logs ja carregados, menos o que esta na tela?\n\n" +
+        "Eles voltam a ser lidos da origem quando forem abertos de novo. " +
+        "Outra janela do aplicativo aberta em um desses logs precisa recarregar.";
     private const string UnknownHostDisplay = "Host: nao informado";
     /// <summary>Espera entre o fim de uma consulta sem resultado e a proxima, enquanto a carga cresce.</summary>
     internal static readonly TimeSpan LoadingQueryInterval = TimeSpan.FromSeconds(1);
@@ -146,17 +151,19 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICommand ExportIdsCommand { get; }
     public ICommand CancelLoadCommand { get; }
     public ICommand ShowAboutCommand { get; }
+    public ICommand ClearCacheCommand { get; }
     public ICommand ClearLogCommand { get; }
     public ICommand OpenDocumentationCommand { get; }
 
-    public MainViewModel(bool restoreLastLoad)
-        : this(new EventCache(EventCacheLocation.GetDefaultPath()), restoreLastLoad)
+    public MainViewModel(IEventDialogs dialogs, bool restoreLastLoad)
+        : this(new EventCache(EventCacheLocation.GetDefaultPath()), dialogs, restoreLastLoad)
     {
     }
 
-    internal MainViewModel(EventCache cache, bool restoreLastLoad)
+    internal MainViewModel(EventCache cache, IEventDialogs dialogs, bool restoreLastLoad)
     {
         _cache = cache;
+        _dialogs = dialogs;
         _exportCoordinator = new EventExportCoordinator(
             new CachedEventExporter(_cache),
             new AnalysisSummaryExporter(),
@@ -197,6 +204,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             _ => CancelCurrentOperation(),
             _ => IsLoading || _exportCoordinator.IsRunning);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
+        ClearCacheCommand = new RelayCommand(_ => ClearCache(), _ => !IsLoading);
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
         OpenDocumentationCommand = new RelayCommand(
             _ => OpenMicrosoftDocumentation(),
@@ -1068,6 +1076,31 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             }
             _cache.Dispose();
         }
+    }
+
+    private void ClearCache()
+    {
+        if (!_dialogs.Confirm(ClearCacheTitle, ClearCacheQuestion))
+            return;
+
+        TrackTask(ClearCacheAsync(_currentCacheLoad));
+    }
+
+    /// <summary>Apagar centenas de MB leva segundos: roda fora da thread da UI.</summary>
+    private async Task ClearCacheAsync(CacheLoad? keep)
+    {
+        string message;
+        try
+        {
+            var removed = await Task.Run(() => _cache.ClearCompletedLoads(keep)).ConfigureAwait(false);
+            message = $"Cache limpo: {removed} log(s) removido(s).";
+        }
+        catch (Exception ex)
+        {
+            message = "ERRO ao limpar o cache: " + ex.Message;
+        }
+
+        await InvokeOnUiAsync(() => Log(message)).ConfigureAwait(false);
     }
 
     private void ShowAbout()

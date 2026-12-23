@@ -94,7 +94,7 @@ public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, ID
 
     private async Task WithViewModelAsync(bool restoreLastLoad, Func<MainViewModel, Task> test)
     {
-        var viewModel = await _dispatcher.InvokeAsync(() => new MainViewModel(_cache, restoreLastLoad));
+        var viewModel = await _dispatcher.InvokeAsync(() => new MainViewModel(_cache, new NoDialogs(), restoreLastLoad));
         try
         {
             await test(viewModel);
