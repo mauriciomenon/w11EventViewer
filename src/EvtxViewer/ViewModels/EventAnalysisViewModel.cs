@@ -101,10 +101,6 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         : "Vinculado aos filtros atuais";
     public int TotalCount => _result?.TotalCount ?? 0;
     public int ScopedCount => _result?.ScopedCount ?? 0;
-    public string ScopeDisplay => _scope.Describe();
-    public string TopEventIdDisplay => _result?.EventIds.FirstOrDefault() is { } item
-        ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
-        : "--";
     public string TopProviderDisplay => _result?.Providers.FirstOrDefault() is { } item
         ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
         : "--";
@@ -396,7 +392,6 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         _scope = scope;
         OnPropertyChanged(nameof(IsFullLoad));
         OnPropertyChanged(nameof(IsCurrentFilter));
-        OnPropertyChanged(nameof(ScopeDisplay));
         _requestRefresh();
     }
 
@@ -648,7 +643,6 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(ScopedCount));
-        OnPropertyChanged(nameof(TopEventIdDisplay));
         OnPropertyChanged(nameof(TopProviderDisplay));
         OnPropertyChanged(nameof(PeakHourDisplay));
         OnPropertyChanged(nameof(HasLogProtectionProducts));
