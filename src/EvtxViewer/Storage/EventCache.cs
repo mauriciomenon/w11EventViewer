@@ -1033,19 +1033,27 @@ public sealed class EventCache : IDisposable
     }
 
     /// <summary>Devolve ao sistema ate <paramref name="pages"/> paginas livres do arquivo.</summary>
-    /// <returns>Verdadeiro se havia pagina livre antes da chamada.</returns>
+    /// <returns>
+    /// Verdadeiro se a chamada diminuiu as paginas livres. Falso quando nao sobra nenhuma e tambem
+    /// quando o arquivo nao ficou em auto_vacuum incremental (<see cref="EnsureIncrementalVacuum"/>
+    /// tolera essa falha): ali o vacuum nao devolve nada, e repetir a chamada nao terminaria.
+    /// </returns>
     private bool ReleaseFreePages(int pages)
     {
         using var command = _connection.CreateCommand();
-        command.CommandText = "PRAGMA freelist_count";
-        var hadFreePages = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
-
+        var before = CountFreePages(command);
         command.CommandText = $"""
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA incremental_vacuum({pages});
             """;
         command.ExecuteNonQuery();
-        return hadFreePages;
+        return CountFreePages(command) < before;
+    }
+
+    private static int CountFreePages(SqliteCommand command)
+    {
+        command.CommandText = "PRAGMA freelist_count";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     private void EnsureIncrementalVacuum()

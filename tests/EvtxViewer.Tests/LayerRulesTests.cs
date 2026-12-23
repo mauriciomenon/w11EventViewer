@@ -47,11 +47,12 @@ public sealed class LayerRulesTests
 
     /// <summary>
     /// Dentro de <c>namespace EvtxViewer.Storage</c>, <c>Services.Tipo</c> compila como
-    /// <c>EvtxViewer.Services.Tipo</c>: o nome curto da camada tambem conta.
+    /// <c>EvtxViewer.Services.Tipo</c>, e <c>using Services;</c> ou <c>using S = Services;</c>
+    /// importam a camada: o nome curto tambem conta.
     /// </summary>
     private static bool IsRelativeReference(string line, string name) =>
         name.StartsWith(RootNamespace, StringComparison.Ordinal)
-        && Regex.IsMatch(line, $@"(?<![\w.]){Regex.Escape(name[RootNamespace.Length..])}\.[A-Z]");
+        && Regex.IsMatch(line, $@"(?<![\w.]){Regex.Escape(name[RootNamespace.Length..])}(\.[A-Z]|\s*;)");
 
     private static string FindRepositoryRoot()
     {
