@@ -43,6 +43,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private long _loadGeneration;
     private long _queryGeneration;
     private bool _queryInProgress;
+    /// <summary>Fim da ultima consulta da carga atual (Stopwatch); null antes da primeira.</summary>
+    private long? _lastQueryEnd;
     private bool _disposed;
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
@@ -57,6 +59,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
     private const string UnknownHostDisplay = "Host: nao informado";
+    /// <summary>Espera entre o fim de uma consulta sem resultado e a proxima, enquanto a carga cresce.</summary>
+    internal static readonly TimeSpan LoadingQueryInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Total de eventos carregados no cache para a carga atual.</summary>
     public int BufferedCount => _bufferedCount;
@@ -357,6 +361,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         var generation = ++_loadGeneration;
         ++_queryGeneration;
+        _lastQueryEnd = null;
         _lastLoad = request;
         _currentCacheLoad = null;
         _currentLoadComplete = false;
@@ -509,7 +514,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             Progress = count;
             SetBufferedCount(count);
             StatusText = $"Carregando... {count:N0} lidos";
-            if (Events.Count == 0 && !_queryInProgress)
+            if (Events.Count == 0
+                && !_queryInProgress
+                && (_lastQueryEnd is not { } end || Stopwatch.GetElapsedTime(end) >= LoadingQueryInterval))
                 RefreshFilter();
         }).ConfigureAwait(false);
     }
@@ -812,6 +819,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                     {
                         _queryInProgress = false;
                         _queryCts = null;
+                        if (loadGeneration == _loadGeneration)
+                            _lastQueryEnd = Stopwatch.GetTimestamp();
                     }
                 }
             }).ConfigureAwait(false);

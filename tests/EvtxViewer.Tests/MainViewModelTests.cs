@@ -1,4 +1,6 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
@@ -195,6 +197,75 @@ public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, ID
         });
 
         Assert.DoesNotContain("Host: PC-A", published);
+    }
+
+    [Fact]
+    public async Task Filtro_sem_resultado_nao_repete_a_consulta_a_cada_lote()
+    {
+        const int batches = 20;
+        const int batchSize = 1000;
+        const int resetsPerQuery = 2; // a grade e limpa ao iniciar e ao publicar a consulta
+        var path = Path.Combine(_tempDir, "carga.evtx");
+        File.WriteAllText(path, "carga");
+
+        // Pausa por lote: da tempo de cada consulta terminar antes do lote seguinte.
+        static IEnumerable<EventRecord> SlowLoad() => Records(batches * batchSize, "PC-A").Select(record =>
+        {
+            if (record.RecordId % batchSize == 1)
+                Thread.Sleep(30);
+            return record;
+        });
+
+        await WithViewModelAsync(restoreLastLoad: false, async viewModel =>
+        {
+            var resets = 0;
+            var elapsed = Stopwatch.StartNew();
+            await _dispatcher.InvokeAsync(() =>
+            {
+                viewModel.StartLoad(_ => SlowLoad(), "carga", LoadRequest.ForFile(path) with { FilterIds = "999999" });
+                viewModel.Events.CollectionChanged += (_, e) =>
+                {
+                    if (e.Action == NotifyCollectionChangedAction.Reset)
+                        resets++;
+                };
+            });
+            await WaitUntilAsync(() => !viewModel.IsLoading, "fim da carga");
+
+            // Uma consulta no primeiro lote, uma no fim e no maximo uma por intervalo no meio.
+            var allowedQueries = 2 + (int)(elapsed.Elapsed / MainViewModel.LoadingQueryInterval);
+            Assert.InRange(resets, 1, allowedQueries * resetsPerQuery);
+        });
+    }
+
+    [Fact]
+    public async Task Grade_e_preenchida_no_primeiro_lote_com_a_carga_em_andamento()
+    {
+        var path = Path.Combine(_tempDir, "carga.evtx");
+        File.WriteAllText(path, "carga");
+        using var release = new ManualResetEventSlim();
+
+        IEnumerable<EventRecord> OneBatchThenWait()
+        {
+            foreach (var record in Records(1000, "PC-A"))
+                yield return record;
+            release.Wait(WaitLimit);
+        }
+
+        await WithViewModelAsync(restoreLastLoad: false, async viewModel =>
+        {
+            await _dispatcher.InvokeAsync(() =>
+                viewModel.StartLoad(_ => OneBatchThenWait(), "carga", LoadRequest.ForFile(path)));
+            try
+            {
+                await WaitUntilAsync(
+                    () => viewModel.IsLoading && viewModel.Events.Count > 0,
+                    "grade preenchida durante a carga");
+            }
+            finally
+            {
+                release.Set();
+            }
+        });
     }
 
     [Fact]
