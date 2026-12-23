@@ -1,4 +1,4 @@
-# Decisoes Tecnicas - smin_event_viewer
+# Decisoes Tecnicas - w11EventViewer
 
 Registro de decisoes arquiteturais (ADR-lite). Cada decisao traz contexto, opcoes consideradas e rationale.
 
@@ -107,7 +107,7 @@ Registro de decisoes arquiteturais (ADR-lite). Cada decisao traz contexto, opcoe
 
 **Decisao:**
 
-- `docs/LOCAL/` - rascunhos, transcripts de IA, brainstorm. Excluido do git via .gitignore.
+- `docs/LOCAL/` - rascunhos e anotacoes de trabalho. Excluido do git via .gitignore.
 - `docs/REMOTE/` - documentacao tecnica limpa. Versionada.
 - `README.md` na raiz (porta de entrada).
 

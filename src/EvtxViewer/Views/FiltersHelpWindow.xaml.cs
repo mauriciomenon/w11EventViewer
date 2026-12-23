@@ -15,7 +15,7 @@ public partial class FiltersHelpWindow : Window
     private static string BuildText(System.Collections.ObjectModel.ObservableCollection<LogNode> tree)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("=== FILTROS PERSONALIZADOS DO smin_event_viewer ===");
+        sb.AppendLine($"=== FILTROS PERSONALIZADOS DO {AppIdentity.Name} ===");
         sb.AppendLine();
         foreach (var group in tree)
         {

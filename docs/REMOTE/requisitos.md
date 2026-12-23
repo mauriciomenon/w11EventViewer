@@ -1,4 +1,4 @@
-# Requisitos - smin_event_viewer
+# Requisitos - w11EventViewer
 
 ## Funcionais
 

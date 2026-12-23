@@ -1,4 +1,4 @@
-# Arquitetura - smin_event_viewer
+# Arquitetura - w11EventViewer
 
 ## Visao geral
 
@@ -71,7 +71,7 @@ Windows-specific via P/Invoke.
 - `EventAnalysisService.cs` - agrega no SQLite por familia, produto, categoria, provider, EventId e hora sem materializar todos os eventos.
 - `SecurityProductInventoryService.cs` - inventario complementar de antivirus e firewall pelo Windows Security Center, apenas para canal local.
 - `MicrosoftDocumentationResolver.cs` - resolve documentacao Microsoft oficial por provider e EventId.
-- `RuntimeDiagnostics.cs` - grava excecoes nao tratadas em `%LocalAppData%\smin_event_viewer\runtime-errors.log`.
+- `RuntimeDiagnostics.cs` - grava excecoes nao tratadas em `%LocalAppData%\w11EventViewer\runtime-errors.log`.
 - `AnalysisSummaryExporter.cs` - grava um ZIP temporario com cinco CSVs e usa `File.Replace` ou `File.Move` somente apos fechar o arquivo.
 
 ### App (EvtxViewer)
@@ -127,8 +127,8 @@ Nesses casos o aplicativo nao completa os dados com a maquina que abriu o progra
 ## Estrutura de arquivos
 
 ```
-smin_event_viewer/
-├── smin_event_viewer.sln
+w11EventViewer/
+├── w11EventViewer.sln
 ├── src/EvtxViewer/
 │   ├── EvtxViewer.csproj          (net10.0-windows, UseWPF)
 │   ├── App.xaml / App.xaml.cs

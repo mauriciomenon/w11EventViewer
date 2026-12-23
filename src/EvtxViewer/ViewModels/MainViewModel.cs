@@ -108,7 +108,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                 OnPropertyChanged(nameof(WindowTitle));
         }
     }
-    public string WindowTitle => $"smin_event_viewer - {ActiveSourceDisplay.Replace("Fonte: ", string.Empty, StringComparison.Ordinal)} - {ActiveHostDisplay.Replace("Host: ", string.Empty, StringComparison.Ordinal)}";
+    public string WindowTitle => $"{AppIdentity.Name} - {ActiveSourceDisplay.Replace("Fonte: ", string.Empty, StringComparison.Ordinal)} - {ActiveHostDisplay.Replace("Host: ", string.Empty, StringComparison.Ordinal)}";
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
     public bool IsLoading { get => _isLoading; set => Set(ref _isLoading, value); }
     public int Progress { get => _progress; set => Set(ref _progress, value); }
@@ -165,8 +165,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                      ?? asm.GetName().Version?.ToString() ?? "0.0.0";
         // AppContext.BaseDirectory funciona em single-file (Assembly.Location e vazio la).
-        var exePath = System.IO.Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-        var probe = File.Exists(exePath) ? exePath : AppContext.BaseDirectory;
+        var probe = File.Exists(AppIdentity.AppHostPath)
+            ? AppIdentity.AppHostPath
+            : AppContext.BaseDirectory;
         BuildDate = File.GetLastWriteTimeUtc(probe).ToString("yyyy-MM-dd");
 
         OpenCommand = new RelayCommand(_ => OpenFile());
@@ -570,10 +571,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
         try
         {
-            var executable = Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-            if (!File.Exists(executable))
-                executable = Environment.ProcessPath
-                    ?? throw new FileNotFoundException("Executavel do aplicativo nao encontrado.");
+            var executable = AppIdentity.FindExecutable()
+                ?? throw new FileNotFoundException("Executavel do aplicativo nao encontrado.");
             Process.Start(new ProcessStartInfo(executable, '"' + Path.GetFullPath(path) + '"')
             {
                 UseShellExecute = true
@@ -1013,9 +1012,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
     private void ShowAbout()
     {
-        var msg = $"smin_event_viewer\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
+        var msg = $"{AppIdentity.Name}\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
                   "Leitor de arquivos .evtx e logs do Windows.\n" +
-                  "https://gitlab.com/mauricio.menon/smin_event_viewer";
+                  AppIdentity.RepositoryUrl;
         _dialogs.ShowAbout(msg);
     }
 

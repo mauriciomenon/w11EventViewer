@@ -1,4 +1,4 @@
-# smin_event_viewer
+# w11EventViewer
 
 Leitor de arquivos .evtx do Windows (Windows Event Log) com interface grafica para analise forense e administrativa. Le eventos do Windows 10, 11 e Server 2012 ate versoes recentes.
 
@@ -48,28 +48,22 @@ Runtime Windows-only (wevtapi.dll + WPF). Justificativa em `docs/REMOTE/decisoes
 ## Estrutura
 
 ```
-smin_event_viewer/
+w11EventViewer/
 ├── README.md                 (este arquivo)
-├── docs/LOCAL/               (rascunhos, NAO versionado - ver .gitignore)
-├── docs/REMOTE/              (documentacao tecnica que sobe para o GitLab)
+├── docs/REMOTE/              (documentacao tecnica versionada)
 ├── src/                      (aplicacao e smoke test)
-├── tests/                    (testes automatizados existentes)
-└── RECOVERY_BACKLOG.md       (itens nao-bloqueantes)
+└── tests/                    (testes automatizados)
 ```
 
 ## Quickstart
 
 ```
-dotnet build smin_event_viewer.sln -c Release
-dotnet test smin_event_viewer.sln -c Release
+dotnet build w11EventViewer.sln -c Release
+dotnet test w11EventViewer.sln -c Release
 dotnet run --project src/EvtxViewer/EvtxViewer.csproj
 dotnet run --project src/EvtxSmokeTest/EvtxSmokeTest.csproj
-dotnet list smin_event_viewer.sln package --vulnerable --include-transitive
+dotnet list w11EventViewer.sln package --vulnerable --include-transitive
 ```
-
-Validacoes adicionais de cache, concorrencia e cancelamento podem ser executadas
-por harness externo, sem adicionar arquivos de teste ao repositorio. O resultado e
-registrado no relatorio da rodada.
 
 Para executar pelo codigo-fonte:
 
@@ -91,6 +85,6 @@ Para gerar o executavel standalone:
 ```
 
 `dotnet run` executa o codigo-fonte. `build.bat` gera o standalone em
-`dist\smin_event_viewer-v<versao>-<rid>.exe`. O script le a versao diretamente de
+`dist\w11EventViewer-v<versao>-<rid>.exe`. O script le a versao diretamente de
 `src/EvtxViewer/EvtxViewer.csproj`. A pasta `dist/` e artefato local de build e nao
 deve ser versionada.

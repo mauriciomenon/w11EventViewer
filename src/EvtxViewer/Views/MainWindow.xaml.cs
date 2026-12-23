@@ -206,9 +206,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            var exe = System.IO.Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-            if (!System.IO.File.Exists(exe))
-                exe = Environment.ProcessPath!;
+            var exe = AppIdentity.FindExecutable()
+                ?? throw new System.IO.FileNotFoundException("Executavel do aplicativo nao encontrado.");
             var psi = new System.Diagnostics.ProcessStartInfo(exe) { Verb = "runas", UseShellExecute = true };
             System.Diagnostics.Process.Start(psi);
             Close();
