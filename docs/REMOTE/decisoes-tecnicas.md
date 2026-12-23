@@ -180,7 +180,8 @@ segurava o lock 20 s, e quem abrisse um log nesse intervalo ficava com a janela 
 **Decisao:** `ClearCompletedLoads` tira as cargas de `loads` de uma vez e depois apaga os eventos orfaos e devolve
 as paginas livres em passos (2.000 eventos, 2.048 paginas), soltando o lock entre eles. Na mesma medicao a pior
 espera caiu para 0,37 s e a limpeza inteira passou de 20 s para 29 s. A abertura do cache ja apaga eventos
-orfaos, entao uma limpeza interrompida termina na proxima abertura.
+orfaos, entao uma limpeza interrompida termina na proxima abertura. O laco das paginas para no passo que nao
+devolve nenhuma: sem isso, um arquivo que nao ficou em `auto_vacuum` incremental prendia a limpeza para sempre.
 
 **Nao feito:** tirar da thread da tela as duas chamadas ao cache em `StartLoad`. Resolve a espera na origem, mas
 muda o fim sincrono da falha de preparo e do cache-hit, que os testes de `MainViewModelTests` fixam.
