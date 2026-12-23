@@ -401,7 +401,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
 
         _filters.ApplyAnalysisSelection(selection);
         _refreshFilters();
-        _requestRefresh();
+        RequestFullLoadRefresh();
     }
 
     private void RestartFilters()
@@ -410,7 +410,15 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
             return;
 
         _filters.ClearCommand.Execute(null);
-        _requestRefresh();
+        RequestFullLoadRefresh();
+    }
+
+    // No escopo do filtro, a consulta da grade ja repete a analise ao terminar;
+    // na carga completa so este pedido leva a selecao nova para o resumo exportado.
+    private void RequestFullLoadRefresh()
+    {
+        if (IsFullLoad)
+            _requestRefresh();
     }
 
     private static IReadOnlyList<DetectedSecurityProductViewModel> BuildLogProtectionProducts(
