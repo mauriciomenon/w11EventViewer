@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using EvtxViewer.Core;
+using EvtxViewer.Core.Native;
 using EvtxViewer.Models;
 using EvtxViewer.Services;
 using EvtxViewer.Storage;
@@ -18,6 +19,7 @@ internal static class LoadBenchmark
     public static async Task<int> RunAsync(string source)
     {
         var producer = CreateProducer(source);
+        MeasureNativeEnumeration(source);
 
         var watch = Stopwatch.StartNew();
         var read = 0;
@@ -70,6 +72,42 @@ internal static class LoadBenchmark
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// Piso da leitura: so EvtNext e EvtClose, sem EvtRender, XML nem mensagem. Essa parte roda
+    /// numa thread so; a diferenca para "leitura" e o que a decodificacao paralela ainda custa.
+    /// </summary>
+    private static void MeasureNativeEnumeration(string source)
+    {
+        const int batchSize = 256;
+        const uint timeoutMilliseconds = 1000;
+        var flags = (File.Exists(source) ? NativeWevtapi.EvtQueryFilePath : NativeWevtapi.EvtQueryChannelPath)
+                  | NativeWevtapi.EvtQueryForwardDirection;
+        var watch = Stopwatch.StartNew();
+        var query = NativeWevtapi.EvtQuery(IntPtr.Zero, source, "*", flags);
+        if (query == IntPtr.Zero)
+        {
+            Console.WriteLine("enumeracao nativa;falhou ao abrir");
+            return;
+        }
+
+        var handles = new IntPtr[batchSize];
+        var total = 0;
+        try
+        {
+            while (NativeWevtapi.EvtNext(query, batchSize, handles, timeoutMilliseconds, 0, out var returned))
+            {
+                for (var i = 0; i < returned; i++)
+                    NativeWevtapi.EvtClose(handles[i]);
+                total += (int)returned;
+            }
+        }
+        finally
+        {
+            NativeWevtapi.EvtClose(query);
+        }
+        Report("enumeracao nativa", total, watch.Elapsed);
     }
 
     public static int PrintChecksum(string source)

@@ -68,8 +68,7 @@ internal static class NativeWevtapi
         IntPtr session,
         string path,
         string? query,
-        uint flags,
-        IntPtr reserved = default);
+        uint flags);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
