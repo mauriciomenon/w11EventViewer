@@ -24,7 +24,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     /// </summary>
     public event Action<string>? AdminElevationRequested;
 
-    private readonly EvtxReader _reader = new();
+    private readonly EvtxReader _reader;
     private readonly EventCache _cache;
     private readonly EventExportCoordinator _exportCoordinator;
     private readonly IEventDialogs _dialogs;
@@ -164,6 +164,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         _cache = cache;
         _dialogs = dialogs;
+        _reader = new EvtxReader(Log);
         _exportCoordinator = new EventExportCoordinator(
             new CachedEventExporter(_cache),
             new AnalysisSummaryExporter(),

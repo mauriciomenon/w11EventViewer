@@ -28,6 +28,11 @@ internal static class NativeWevtapi
     public const uint ErrorNoMoreItems = 259;
     public const uint ErrorTimeout = 1460;
 
+    // EvtFormatMessage: o modelo da mensagem tem marcador (%1, %%n) sem valor que o substitua.
+    public const int ErrorEvtUnresolvedValueInsert = 15029;
+    public const int ErrorEvtUnresolvedParameterInsert = 15030;
+    public const int ErrorEvtMaxInsertsReached = 15031;
+
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr EvtOpenChannelEnum(IntPtr session, uint flags);
 

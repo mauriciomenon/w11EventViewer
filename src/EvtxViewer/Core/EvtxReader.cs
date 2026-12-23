@@ -13,7 +13,10 @@ namespace EvtxViewer.Core;
 /// Le arquivos .evtx via wevtapi.dll. Leitura paginada (streaming) para
 /// nao estourar memoria com arquivos enormes. Lancavel em Task.Run.
 /// </summary>
-public sealed class EvtxReader
+/// <param name="warn">
+/// Recebe uma linha, na thread da leitura, quando ela chega ao fim com registros ignorados.
+/// </param>
+public sealed class EvtxReader(Action<string>? warn = null)
 {
     private const uint BatchSize = 256;
     private const uint ReadTimeoutMilliseconds = 1000;
@@ -59,6 +62,7 @@ public sealed class EvtxReader
                     Environment.ProcessorCount - ReservedProcessors, 1, MaxDecodeWorkers),
                 CancellationToken = ct,
             };
+            var skipped = 0;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -68,7 +72,11 @@ public sealed class EvtxReader
                 {
                     var err = Marshal.GetLastWin32Error();
                     if (err == NativeWevtapi.ErrorNoMoreItems)
+                    {
+                        if (skipped > 0)
+                            warn?.Invoke($"AVISO: {skipped} registro(s) ignorado(s): XML do evento ilegivel.");
                         yield break;
+                    }
                     if (err == NativeWevtapi.ErrorTimeout)
                         continue;
                     throw new EvtxReadException(
@@ -84,7 +92,9 @@ public sealed class EvtxReader
                     {
                         ct.ThrowIfCancellationRequested();
                         var record = records[i];
-                        if (record is not null)
+                        if (record is null)
+                            skipped++;
+                        else
                             yield return record;
                     }
                 }
@@ -364,12 +374,12 @@ public sealed class EvtxReader
             {
                 var buffer = TextBuffer;
                 if (!FormatInto(metadataHandle, eventHandle, buffer, out var usedChars))
+                    return null;
+                if (usedChars > buffer.Length)
                 {
-                    if (Marshal.GetLastWin32Error() != (int)NativeWevtapi.ErrorInsufficientBuffer
-                        || usedChars == 0)
-                        return null;
                     buffer = GrowTextBuffer(usedChars);
-                    if (!FormatInto(metadataHandle, eventHandle, buffer, out usedChars))
+                    if (!FormatInto(metadataHandle, eventHandle, buffer, out usedChars)
+                        || usedChars > buffer.Length)
                         return null;
                 }
 
@@ -389,11 +399,20 @@ public sealed class EvtxReader
         }
     }
 
+    /// <summary>
+    /// Verdadeiro quando a API entregou o texto ou o tamanho dele em usedChars: sucesso, buffer
+    /// pequeno (usedChars maior que o buffer) ou marcador sem valor no modelo da mensagem. Nesse
+    /// ultimo caso a API acusa erro, mas escreve o texto com o marcador no lugar.
+    /// </summary>
     private static bool FormatInto(
         IntPtr metadataHandle, IntPtr eventHandle, char[] buffer, out uint usedChars) =>
         NativeWevtapi.EvtFormatMessage(
             metadataHandle, eventHandle, 0, 0, IntPtr.Zero,
-            NativeWevtapi.EvtFormatMessageEvent, (uint)buffer.Length, buffer, out usedChars);
+            NativeWevtapi.EvtFormatMessageEvent, (uint)buffer.Length, buffer, out usedChars)
+        || Marshal.GetLastWin32Error() is (int)NativeWevtapi.ErrorInsufficientBuffer
+            or NativeWevtapi.ErrorEvtUnresolvedValueInsert
+            or NativeWevtapi.ErrorEvtUnresolvedParameterInsert
+            or NativeWevtapi.ErrorEvtMaxInsertsReached;
 }
 
 public sealed class EvtxReadException(string message, int errorCode = 0) : Exception(message)

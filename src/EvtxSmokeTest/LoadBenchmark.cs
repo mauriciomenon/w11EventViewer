@@ -114,9 +114,12 @@ internal static class LoadBenchmark
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var count = 0;
+        var withoutMessage = 0;
         foreach (var record in CreateProducer(source)(CancellationToken.None))
         {
             count++;
+            if (record.Message is null)
+                withoutMessage++;
             hash.AppendData(Encoding.UTF8.GetBytes(string.Join(
                 '\u001F',
                 record.RecordId.ToString(CultureInfo.InvariantCulture),
@@ -136,13 +139,14 @@ internal static class LoadBenchmark
                 record.Xml)));
         }
         Console.WriteLine($"eventos;{count}");
+        Console.WriteLine($"sem mensagem;{withoutMessage}");
         Console.WriteLine("sha256;" + Convert.ToHexString(hash.GetHashAndReset()));
         return 0;
     }
 
     private static Func<CancellationToken, IEnumerable<EventRecord>> CreateProducer(string source)
     {
-        var reader = new EvtxReader();
+        var reader = new EvtxReader(Console.WriteLine);
         return File.Exists(source)
             ? token => reader.Read(source, token)
             : token => reader.ReadChannel(source, token);
