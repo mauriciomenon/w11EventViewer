@@ -4,7 +4,6 @@ using System.IO;
 using System.Text.Json;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
-using EvtxViewer.Services;
 using Microsoft.Data.Sqlite;
 
 namespace EvtxViewer.Storage;
