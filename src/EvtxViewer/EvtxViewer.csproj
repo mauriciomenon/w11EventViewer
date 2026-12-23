@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>EvtxViewer</RootNamespace>
     <AssemblyName>w11EventViewer</AssemblyName>
-    <VersionPrefix>0.8.0</VersionPrefix>
+    <VersionPrefix>0.9.0</VersionPrefix>
     <Version>$(VersionPrefix)</Version>
     <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
     <FileVersion>$(VersionPrefix).0</FileVersion>

@@ -35,6 +35,10 @@ Aplicacao desktop Windows (WPF) com leitura nativa, cache SQLite e apresentacao 
 
 ## Camadas
 
+As pastas de `src/EvtxViewer` sao as camadas, nesta ordem: Views -> ViewModels -> Services -> Storage -> Core -> Models.
+Uma camada nao importa a que esta acima dela, e so Views e ViewModels usam WPF. Tudo compila num assembly so,
+entao quem barra a quebra e o teste `LayerRulesTests`, que le os fontes.
+
 ### Core (EvtxCore)
 
 Logica de modelos, filtros, parse de XML e exportacao sem dependencia de UI.
@@ -50,7 +54,7 @@ Windows-specific via P/Invoke.
 
 - `Native/NativeWevtapi.cs` - assinaturas P/Invoke: EvtQuery, EvtNext, EvtFormatMessage, EvtRender, EvtClose, EvtSeek. Constantes.
 - `EvtxReader.cs` - leitura streaming em lotes de 256. Fecha todos os handles em cancelamento/erro e reutiliza metadata de cada provider durante a carga.
-  Cada lote e decodificado em paralelo (ate 8 trabalhadores, um processador fica livre), com um cache de metadata por trabalhador; o resultado entra pelo indice do lote, o que mantem a ordem do arquivo. So a thread do leitor chama `EvtNext` e fecha handles.
+  Cada lote e decodificado em paralelo (ate 8 trabalhadores, um processador fica livre), com os handles de metadata de cada provider divididos entre os trabalhadores (um handle serve um trabalhador por vez; abrir metadata nao escala entre threads); o resultado entra pelo indice do lote, o que mantem a ordem do arquivo. So a thread do leitor chama `EvtNext` e fecha handles.
   `EvtxReadException.ErrorCode` leva o codigo Win32 da falha; a oferta de elevacao usa `IsAccessDenied` (codigo 5), nao o texto da mensagem, que muda com o idioma do Windows.
 - `EventAnalysisSignal.cs` - sinal agregado (log, provider, EventID, nivel, hora, contagem) que o Storage devolve e o Services classifica. Fica no Core para o Storage nao referenciar Services.
 
@@ -66,7 +70,9 @@ Windows-specific via P/Invoke.
 - Apenas `CompleteLoad` publica a geracao para cache-hit.
 - Cargas canceladas ou substituidas nao contaminam a geracao publicada.
 - Staging usa owner, heartbeat e lease de 6 horas; manutencao a cada 30 minutos remove abandono expirado.
-- Leituras usam conexoes dedicadas, snapshot WAL e cancelamento nativo do SQLite.
+- Leituras usam conexoes dedicadas, snapshot WAL e cancelamento nativo do SQLite; toda leitura passa por `LoadRead` (conexao, transacao, carga conferida e comando com o filtro).
+- `ClearCompletedLoads` (menu Arquivo > Limpar cache) apaga as cargas concluidas, menos a que esta na tela, e devolve o espaco ao sistema; cargas em andamento ficam.
+- O filtro em SQL (`EventCacheQuery`) e o filtro em memoria (`EventQuerySpec.Matches`) sao comparados caso a caso em `EventCacheQueryParityTests`.
 - Contagem, filtros, EventIDs, paginacao e exportacao usam a mesma consulta sobre a carga completa.
 - Arquivos usam tamanho e data de modificacao como versao de origem; canais ao vivo sempre sao relidos.
 - A chave de arquivo e `file:<caminho-canonico>`; a de canal local e `local:<maquina>:channel:<canal>`.
@@ -74,14 +80,16 @@ Windows-specific via P/Invoke.
 
 ### Services
 
-- `EventLoadService.cs` - executa reader e escrita em lotes fora do thread da UI, publica progresso e aborta staging incompleto.
-- `EventQueryService.cs` - pagina, conta e agrega EventIDs sobre uma unica carga e filtro.
+- `EventLoadService.cs` - le e grava ao mesmo tempo, fora do thread da UI: o leitor enche um canal limitado a 4 lotes de 1000 e o servico grava cada lote, publica progresso e aborta staging incompleto. A carga so termina, ou e descartada, depois que o leitor para.
+- `EventQueryService.cs` - pagina e agrega EventIDs sobre uma unica carga e filtro; o total filtrado e a soma dos grupos por EventID.
 - `CachedEventExporter.cs` - enumera o resultado completo, formata CSV/JSON/XML e troca o arquivo temporario de forma atomica.
 - `EventAnalysisService.cs` - agrega no SQLite por familia, produto, categoria, provider, EventId e hora sem materializar todos os eventos.
 - `SecurityProductInventoryService.cs` - inventario complementar de antivirus e firewall pelo Windows Security Center, apenas para canal local.
 - `MicrosoftDocumentationResolver.cs` - resolve documentacao Microsoft oficial por provider e EventId.
 - `RuntimeDiagnostics.cs` - grava excecoes nao tratadas em `%LocalAppData%\w11EventViewer\runtime-errors.log`.
-- `AnalysisSummaryExporter.cs` - grava um ZIP temporario com cinco CSVs e usa `File.Replace` ou `File.Move` somente apos fechar o arquivo.
+- `AnalysisSummaryExporter.cs` - grava um ZIP temporario com cinco CSVs e publica somente apos fechar o arquivo.
+- `TemporaryExportFile.cs` - arquivo temporario ao lado do destino, usado pelos dois exportadores; a troca pelo destino e um `File.Move` com sobrescrita, e o que nao foi publicado e removido.
+- Escopo da analise: em "Filtro atual" a analise aplica so o filtro manual e o minimo de ocorrencias, nao a selecao feita na propria analise, para as alternativas nao sumirem depois de um clique.
 
 ### App (EvtxViewer)
 
@@ -93,6 +101,7 @@ WPF, MVVM sem framework.
 - `ViewModels/LogTreeFactory.cs` - configuracao da arvore e filtros predefinidos.
 - `ViewModels/ViewStateModels.cs` - estado simples usado pelos bindings da tela.
 - `ViewModels/MainViewModel.cs` - mantem estado visual, geracoes cancelaveis e despacho para services.
+- `ViewModels/IEventDialogs.cs` - dialogos que o ViewModel pede (abrir, salvar, confirmar, sobre); `Views/EventDialogs.cs` mostra as janelas.
 - `ViewModels/EventAnalysisViewModel.cs` - fila da ultima solicitacao, cancelamento SQLite e publicacao da analise antes do inventario local lento.
 - `Views/MainWindow.xaml` - layout DockPanel + GridSplitter.
 
@@ -156,7 +165,8 @@ w11EventViewer/
 │   ├── Services/
 │   │   ├── EventLoadService.cs
 │   │   ├── EventQueryService.cs
-│   │   └── CachedEventExporter.cs
+│   │   ├── CachedEventExporter.cs
+│   │   └── TemporaryExportFile.cs
 │   ├── ViewModels/
 │   │   ├── ViewModelBase.cs
 │   │   ├── RelayCommand.cs
