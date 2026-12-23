@@ -8,6 +8,7 @@ internal sealed class EventAnalysisService
 {
     private const string GeneralCategoryId = "general";
     private const string GeneralCategoryName = "Eventos gerais";
+    private const char SourceKeySeparator = '\u001F';
     private readonly EventCache _cache;
 
     public EventAnalysisService(EventCache cache)
@@ -52,15 +53,22 @@ internal sealed class EventAnalysisService
         var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productProviders = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        // Canal e provider se repetem em muitos sinais e sao comparados sem diferenciar maiusculas.
+        var sources = new Dictionary<string, SourceProfile>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
             scopedCount = checked(scopedCount + signal.Count);
-            var product = MatchProduct(signal);
-            var matchingRules = AnalysisProfileCatalog.Rules
-                .Where(rule => rule.Confidence != AnalysisConfidence.Textual
-                    && Matches(rule, signal, product))
+            var sourceKey = signal.LogName + SourceKeySeparator + signal.Provider;
+            if (!sources.TryGetValue(sourceKey, out var source))
+            {
+                source = ClassifySource(signal.LogName, signal.Provider);
+                sources.Add(sourceKey, source);
+            }
+            var product = source.Product;
+            var matchingRules = source.Rules
+                .Where(rule => rule.EventIds.Count == 0 || rule.EventIds.Contains(signal.EventId))
                 .ToArray();
 
             foreach (var familyGroup in matchingRules.GroupBy(rule => rule.FamilyId))
@@ -103,7 +111,7 @@ internal sealed class EventAnalysisService
         AddTextualCounts(
             load,
             query,
-            signals,
+            sources.Values,
             familyRules,
             productRules,
             categoryRules,
@@ -144,7 +152,7 @@ internal sealed class EventAnalysisService
     private void AddTextualCounts(
         CacheLoad load,
         EventQuerySpec query,
-        IReadOnlyList<EventAnalysisSignal> signals,
+        IEnumerable<SourceProfile> sources,
         Dictionary<string, Dictionary<string, HashSet<string>>> familyRules,
         Dictionary<string, Dictionary<string, HashSet<string>>> productRules,
         Dictionary<string, Dictionary<string, HashSet<string>>> categoryRules,
@@ -155,53 +163,36 @@ internal sealed class EventAnalysisService
         Dictionary<string, HashSet<string>> productProviders,
         CancellationToken cancellationToken)
     {
-        var observedProviders = new Dictionary<string, HashSet<string>>(
-            StringComparer.OrdinalIgnoreCase);
-        foreach (var signal in signals)
+        foreach (var (logName, provider, product, _) in sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!observedProviders.TryGetValue(signal.LogName, out var providers))
-            {
-                providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                observedProviders.Add(signal.LogName, providers);
-            }
-            providers.Add(signal.Provider);
-        }
+            if (product is null)
+                continue;
 
-        foreach (var (logName, providers) in observedProviders)
-        {
-            foreach (var provider in providers)
+            foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>
+                         rule.ProductId == product.Id
+                         && rule.Confidence == AnalysisConfidence.Textual))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var product = MatchProduct(logName, provider);
-                if (product is null)
+                var count = _cache.CountAnalysisTextMatches(
+                    load,
+                    query,
+                    logName,
+                    provider,
+                    rule.MessageTerms,
+                    cancellationToken);
+                if (count == 0)
                     continue;
 
-                foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>
-                             rule.ProductId == product.Id
-                             && rule.Confidence == AnalysisConfidence.Textual))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var count = _cache.CountAnalysisTextMatches(
-                        load,
-                        query,
-                        logName,
-                        provider,
-                        rule.MessageTerms,
-                        cancellationToken);
-                    if (count == 0)
-                        continue;
-
-                    var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
-                    Add(categoryCounts, categoryKey, count);
-                    categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
-                    AddRule(categoryRules, categoryKey, rule, provider);
-                    AddRule(familyRules, rule.FamilyId, rule, provider);
-                    AddRule(productRules, product.Id, rule, provider);
-                    AddChannel(familyChannels, rule.FamilyId, logName);
-                    AddChannel(productChannels, product.Id, logName);
-                    AddChannel(productProviders, product.Id, provider);
-                }
+                var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
+                Add(categoryCounts, categoryKey, count);
+                categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
+                AddRule(categoryRules, categoryKey, rule, provider);
+                AddRule(familyRules, rule.FamilyId, rule, provider);
+                AddRule(productRules, product.Id, rule, provider);
+                AddChannel(familyChannels, rule.FamilyId, logName);
+                AddChannel(productChannels, product.Id, logName);
+                AddChannel(productProviders, product.Id, provider);
             }
         }
     }
@@ -224,15 +215,29 @@ internal sealed class EventAnalysisService
             _ => throw new ArgumentOutOfRangeException(nameof(scope))
         };
 
-    private static bool Matches(
+    private static SourceProfile ClassifySource(string logName, string provider)
+    {
+        var product = MatchProduct(logName, provider);
+        return new SourceProfile(
+            logName,
+            provider,
+            product,
+            AnalysisProfileCatalog.Rules
+                .Where(rule => rule.Confidence != AnalysisConfidence.Textual
+                    && MatchesSource(rule, logName, provider, product))
+                .ToArray());
+    }
+
+    private static bool MatchesSource(
         AnalysisEventRule rule,
-        EventAnalysisSignal signal,
+        string logName,
+        string provider,
         AnalysisProductProfile? product)
     {
         if (!string.IsNullOrWhiteSpace(rule.ChannelName)
             && !string.Equals(
                 rule.ChannelName,
-                signal.LogName,
+                logName,
                 StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -240,19 +245,13 @@ internal sealed class EventAnalysisService
 
         if (rule.ProviderAliases.Count > 0
             && !rule.ProviderAliases.Any(alias =>
-                AnalysisProfileCatalog.MatchesIdentity(signal.Provider, alias)))
+                AnalysisProfileCatalog.MatchesIdentity(provider, alias)))
         {
             return false;
         }
 
-        if (rule.ProductId is not null && rule.ProductId != product?.Id)
-            return false;
-
-        return rule.EventIds.Count == 0 || rule.EventIds.Contains(signal.EventId);
+        return rule.ProductId is null || rule.ProductId == product?.Id;
     }
-
-    private static AnalysisProductProfile? MatchProduct(EventAnalysisSignal signal) =>
-        MatchProduct(signal.LogName, signal.Provider);
 
     private static AnalysisProductProfile? MatchProduct(string logName, string provider)
     {
@@ -538,4 +537,10 @@ internal sealed class EventAnalysisService
         }
         cancellationToken.ThrowIfCancellationRequested();
     }
+
+    private sealed record SourceProfile(
+        string LogName,
+        string Provider,
+        AnalysisProductProfile? Product,
+        IReadOnlyList<AnalysisEventRule> Rules);
 }
