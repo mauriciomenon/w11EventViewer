@@ -824,8 +824,13 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                     }
                 }
             }).ConfigureAwait(false);
+            // No encerramento o bloco acima nao roda: sem isto BeginDispose cancelaria um cts ja descartado.
             lock (_operationSync)
+            {
+                if (ReferenceEquals(_queryCts, cts))
+                    _queryCts = null;
                 cts.Dispose();
+            }
         }
     }
 
