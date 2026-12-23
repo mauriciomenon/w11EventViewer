@@ -8,6 +8,12 @@ internal enum AnalysisScope
     CurrentFilter
 }
 
+internal static class AnalysisScopeText
+{
+    public static string Describe(this AnalysisScope scope) =>
+        scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual";
+}
+
 internal sealed record AnalysisCount(
     string Id,
     string DisplayName,

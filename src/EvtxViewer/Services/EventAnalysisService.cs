@@ -6,8 +6,9 @@ namespace EvtxViewer.Services;
 
 internal sealed class EventAnalysisService
 {
-    private const string GeneralCategoryId = "general";
-    private const string GeneralCategoryName = "Eventos gerais";
+    private const int MaxProviders = 10;
+    private const int MaxEventIds = 15;
+    private const int HoursPerDay = 24;
     private const char SourceKeySeparator = '\u001F';
     private readonly EventCache _cache;
 
@@ -101,11 +102,11 @@ internal sealed class EventAnalysisService
                 continue;
             }
 
-            if (!matchingRules.Any(rule => rule.FamilyId == "antivirus"))
-                Add(familyCounts, "antivirus", signal.Count);
-            var generalKey = CategoryKey("antivirus", GeneralCategoryId);
+            if (!matchingRules.Any(rule => rule.FamilyId == AnalysisProfileCatalog.AntivirusFamilyId))
+                Add(familyCounts, AnalysisProfileCatalog.AntivirusFamilyId, signal.Count);
+            var generalKey = CategoryKey(AnalysisProfileCatalog.AntivirusFamilyId, AnalysisProfileCatalog.GeneralCategoryId);
             Add(categoryCounts, generalKey, signal.Count);
-            categoryNames.TryAdd(generalKey, ("antivirus", GeneralCategoryName));
+            categoryNames.TryAdd(generalKey, (AnalysisProfileCatalog.AntivirusFamilyId, AnalysisProfileCatalog.GeneralCategoryName));
         }
 
         AddTextualCounts(
@@ -365,7 +366,7 @@ internal sealed class EventAnalysisService
                     : StringComparer.OrdinalIgnoreCase.Compare(left.DisplayName, right.DisplayName);
             },
             cancellationToken);
-        return ranked.Count <= 10 ? ranked : ranked.GetRange(0, 10);
+        return ranked.Count <= MaxProviders ? ranked : ranked.GetRange(0, MaxProviders);
     }
 
     private static IReadOnlyList<AnalysisCount> BuildEventIds(
@@ -395,8 +396,8 @@ internal sealed class EventAnalysisService
             },
             cancellationToken);
 
-        var result = new List<AnalysisCount>(Math.Min(ranked.Count, 15));
-        for (var index = 0; index < ranked.Count && index < 15; index++)
+        var result = new List<AnalysisCount>(Math.Min(ranked.Count, MaxEventIds));
+        for (var index = 0; index < ranked.Count && index < MaxEventIds; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = ranked[index];
@@ -410,11 +411,11 @@ internal sealed class EventAnalysisService
         IReadOnlyList<EventAnalysisSignal> signals,
         CancellationToken cancellationToken)
     {
-        var counts = new int[24];
+        var counts = new int[HoursPerDay];
         foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (signal.Hour is >= 0 and < 24)
+            if (signal.Hour is >= 0 and < HoursPerDay)
                 counts[signal.Hour] = checked(counts[signal.Hour] + signal.Count);
         }
 

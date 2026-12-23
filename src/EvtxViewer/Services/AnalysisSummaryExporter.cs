@@ -28,7 +28,7 @@ internal sealed record AnalysisExportSnapshot(
         ArgumentNullException.ThrowIfNull(result);
         return new AnalysisExportSnapshot(
             DateTimeOffset.UtcNow,
-            scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual",
+            scope.Describe(),
             query.ManualFilter.Description(),
             query.AnalysisLabel,
             result.TotalCount,

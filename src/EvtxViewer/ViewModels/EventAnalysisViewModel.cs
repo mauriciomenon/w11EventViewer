@@ -9,6 +9,7 @@ namespace EvtxViewer.ViewModels;
 
 public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
 {
+    private const string WindowsFirewallNodeId = "windows-firewall";
     private readonly EventAnalysisService _analysisService;
     private readonly SecurityProductInventoryService _inventoryService;
     private readonly EventFilterViewModel _filters;
@@ -100,7 +101,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         : "Vinculado aos filtros atuais";
     public int TotalCount => _result?.TotalCount ?? 0;
     public int ScopedCount => _result?.ScopedCount ?? 0;
-    public string ScopeDisplay => IsFullLoad ? "Carga completa" : "Filtro atual";
+    public string ScopeDisplay => _scope.Describe();
     public string TopEventIdDisplay => _result?.EventIds.FirstOrDefault() is { } item
         ? item.DisplayName + " (" + item.Count.ToString("N0") + ")"
         : "--";
@@ -278,7 +279,7 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 }
                 StatusText = result.ScopedCount == 0
                     ? "Nenhum evento encontrado no escopo atual."
-                    : $"{result.ScopedCount:N0} eventos no escopo {GetScopeDisplay(request.Scope).ToLowerInvariant()}.";
+                    : $"{result.ScopedCount:N0} eventos no escopo {request.Scope.Describe().ToLowerInvariant()}.";
                 IsRefreshing = false;
                 NotifyResultChanged();
             }).ConfigureAwait(false);
@@ -445,16 +446,16 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
                 result.ProductChannels.GetValueOrDefault(profile.Id, Array.Empty<string>()),
                 result.ProductProviders.GetValueOrDefault(profile.Id, Array.Empty<string>())));
         }
-        var firewall = result.Families.FirstOrDefault(item => item.Id == "firewall");
+        var firewall = result.Families.FirstOrDefault(item => item.Id == AnalysisProfileCatalog.FirewallFamilyId);
         if (firewall is not null)
         {
             products.Add(new DetectedSecurityProductViewModel(
-                "windows-firewall",
+                WindowsFirewallNodeId,
                 "Firewall Windows",
                 "Firewall",
                 firewall.Count,
                 firewall.Selection,
-                result.FamilyChannels.GetValueOrDefault("firewall", Array.Empty<string>()),
+                result.FamilyChannels.GetValueOrDefault(AnalysisProfileCatalog.FirewallFamilyId, Array.Empty<string>()),
                 Array.Empty<string>()));
         }
         return products
@@ -549,9 +550,9 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
 
         var rule = new AnalysisEventRule(
             "detected-" + profile.Id,
-            "antivirus",
-            "general",
-            "Eventos gerais",
+            AnalysisProfileCatalog.AntivirusFamilyId,
+            AnalysisProfileCatalog.GeneralCategoryId,
+            AnalysisProfileCatalog.GeneralCategoryName,
             product.Name,
             profile.Id,
             channel,
@@ -576,9 +577,6 @@ public sealed class EventAnalysisViewModel : ViewModelBase, IDisposable
         "Security" => 3,
         _ => 4
     };
-
-    private static string GetScopeDisplay(AnalysisScope scope) =>
-        scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual";
 
     private static IReadOnlyList<AnalysisItemViewModel> ToItems(
         IReadOnlyList<AnalysisCount> counts,
