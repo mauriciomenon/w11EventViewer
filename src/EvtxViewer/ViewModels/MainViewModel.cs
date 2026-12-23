@@ -506,11 +506,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (ex is EvtxReadException evtxError)
         {
             StatusText = "Indisponivel: " + evtxError.Message;
-            var accessDenied = evtxError.Message.Contains(
-                                   "acesso negado", StringComparison.OrdinalIgnoreCase)
-                               || evtxError.Message.Contains(
-                                   "access denied", StringComparison.OrdinalIgnoreCase);
-            if (accessDenied)
+            if (evtxError.IsAccessDenied)
             {
                 Log("Carga exige administrador: " + label);
                 AdminElevationRequested?.Invoke(label);

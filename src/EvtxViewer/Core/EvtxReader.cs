@@ -40,8 +40,12 @@ public sealed class EvtxReader
 
         var query = NativeWevtapi.EvtQuery(IntPtr.Zero, pathOrChannel, "*", flags);
         if (query == IntPtr.Zero || query == new IntPtr(-1))
+        {
+            var openError = Marshal.GetLastWin32Error();
             throw new EvtxReadException(
-                $"Falha ao abrir {(isFile ? "arquivo" : "channel")}. {NativeWevtapi.LastError().Message}: {pathOrChannel}");
+                $"Falha ao abrir {(isFile ? "arquivo" : "channel")}. {new Win32Exception(openError).Message}: {pathOrChannel}",
+                openError);
+        }
 
         try
         {
@@ -60,7 +64,8 @@ public sealed class EvtxReader
                     if (err == NativeWevtapi.ErrorTimeout)
                         continue;
                     throw new EvtxReadException(
-                        $"EvtNext falhou (erro {err}): {new Win32Exception(err).Message}");
+                        $"EvtNext falhou (erro {err}): {new Win32Exception(err).Message}",
+                        err);
                 }
 
                 try
@@ -138,7 +143,8 @@ public sealed class EvtxReader
                             continue;
                         }
                         throw new EvtxReadException(
-                            $"EvtNextChannelPath falhou: {new Win32Exception(error).Message}");
+                            $"EvtNextChannelPath falhou: {new Win32Exception(error).Message}",
+                            error);
                     }
 
                     var length = checked((int)used) - 1;
@@ -322,7 +328,16 @@ public sealed class EvtxReader
     }
 }
 
-public sealed class EvtxReadException(string message) : Exception(message);
+public sealed class EvtxReadException(string message, int errorCode = 0) : Exception(message)
+{
+    private const int ErrorAccessDenied = 5;
+
+    /// <summary>Codigo Win32 da falha nativa; 0 quando a falha nao veio de uma chamada nativa.</summary>
+    public int ErrorCode { get; } = errorCode;
+
+    /// <summary>O texto da mensagem muda com o idioma do Windows; o codigo nao.</summary>
+    public bool IsAccessDenied => ErrorCode == ErrorAccessDenied;
+}
 public sealed class EvtxRecordException : Exception
 {
     public EvtxRecordException(string message, Exception? innerException = null)
