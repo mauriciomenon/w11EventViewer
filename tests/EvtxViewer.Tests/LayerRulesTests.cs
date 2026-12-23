@@ -1,0 +1,58 @@
+using System.IO;
+using Xunit;
+
+namespace EvtxViewer.Tests;
+
+/// <summary>
+/// As pastas de src/EvtxViewer sao camadas: Views -> ViewModels -> Services -> Storage -> Core ->
+/// Models. Uma camada nao importa a que esta acima dela, e so Views e ViewModels usam WPF.
+/// O teste le os fontes, porque tudo compila num assembly so e o compilador nao barra isso.
+/// </summary>
+public sealed class LayerRulesTests
+{
+    private const string SolutionFile = "w11EventViewer.sln";
+    private const string Wpf = "System.Windows";
+
+    public static TheoryData<string, string[]> Rules() => new()
+    {
+        { "Models", ["EvtxViewer.Core", "EvtxViewer.Storage", "EvtxViewer.Services", "EvtxViewer.ViewModels", "EvtxViewer.Views", Wpf] },
+        { "Core", ["EvtxViewer.Storage", "EvtxViewer.Services", "EvtxViewer.ViewModels", "EvtxViewer.Views", Wpf] },
+        { "Storage", ["EvtxViewer.Services", "EvtxViewer.ViewModels", "EvtxViewer.Views", Wpf] },
+        { "Services", ["EvtxViewer.ViewModels", "EvtxViewer.Views", Wpf] },
+        { "ViewModels", ["EvtxViewer.Views"] },
+    };
+
+    [Theory]
+    [MemberData(nameof(Rules))]
+    public void Layer_DoesNotReferenceALayerAboveIt(string layer, string[] forbidden)
+    {
+        var directory = Path.Combine(FindRepositoryRoot(), "src", "EvtxViewer", layer);
+        var files = Directory.GetFiles(directory, "*.cs", SearchOption.AllDirectories);
+        Assert.NotEmpty(files);
+
+        var violations =
+            from file in files
+            from line in File.ReadLines(file)
+            where !line.TrimStart().StartsWith("//", StringComparison.Ordinal)
+            from name in forbidden
+            where line.Contains(name + ".", StringComparison.Ordinal)
+                || line.Contains(name + ";", StringComparison.Ordinal)
+            select $"{Path.GetFileName(file)}: {line.Trim()}";
+
+        Assert.Empty(violations);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, SolutionFile)))
+                return directory.FullName;
+        }
+
+        throw new InvalidOperationException(
+            $"{SolutionFile} nao encontrado acima de {AppContext.BaseDirectory}.");
+    }
+}
