@@ -68,13 +68,12 @@ config/*secret_key*
 # =============================
 # IDE / editores / ferramentas
 # =============================
+# Toda pasta oculta na raiz e local, menos as de CI.
+/.*/
+!/.github/
+!/.gitlab/
 .vscode/
 .idea/
-.codex/
-.claude/
-.opencode/
-.zed/
-.cursor/
 .DS_Store
 Thumbs.db
 
