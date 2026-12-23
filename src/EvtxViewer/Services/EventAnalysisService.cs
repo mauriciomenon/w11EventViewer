@@ -42,11 +42,11 @@ internal sealed class EventAnalysisService
         var familyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var productCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var categoryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var familyRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var familyRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var productRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var productRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var categoryRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var categoryRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
         var categoryNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
@@ -66,7 +66,7 @@ internal sealed class EventAnalysisService
             foreach (var familyGroup in matchingRules.GroupBy(rule => rule.FamilyId))
             {
                 Add(familyCounts, familyGroup.Key, signal.Count);
-                AddRules(familyRules, familyGroup.Key, familyGroup);
+                AddRules(familyRules, familyGroup.Key, familyGroup, signal.Provider);
                 AddChannel(familyChannels, familyGroup.Key, signal.LogName);
             }
 
@@ -74,7 +74,7 @@ internal sealed class EventAnalysisService
             {
                 Add(categoryCounts, rule.CategoryId, signal.Count);
                 categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                AddRule(categoryRules, rule.CategoryId, rule);
+                AddRule(categoryRules, rule.CategoryId, rule, signal.Provider);
             }
 
             if (product is null)
@@ -88,7 +88,7 @@ internal sealed class EventAnalysisService
                 .ToArray();
             if (productMatches.Length > 0)
             {
-                AddRules(productRules, product.Id, productMatches);
+                AddRules(productRules, product.Id, productMatches, signal.Provider);
                 continue;
             }
 
@@ -143,9 +143,9 @@ internal sealed class EventAnalysisService
         CacheLoad load,
         EventQuerySpec query,
         IReadOnlyList<EventAnalysisSignal> signals,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> familyRules,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> productRules,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> categoryRules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> familyRules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> productRules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> categoryRules,
         Dictionary<string, int> categoryCounts,
         Dictionary<string, string> categoryNames,
         Dictionary<string, HashSet<string>> familyChannels,
@@ -192,9 +192,9 @@ internal sealed class EventAnalysisService
 
                     Add(categoryCounts, rule.CategoryId, count);
                     categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                    AddRule(categoryRules, rule.CategoryId, rule);
-                    AddRule(familyRules, rule.FamilyId, rule);
-                    AddRule(productRules, product.Id, rule);
+                    AddRule(categoryRules, rule.CategoryId, rule, provider);
+                    AddRule(familyRules, rule.FamilyId, rule, provider);
+                    AddRule(productRules, product.Id, rule, provider);
                     AddChannel(familyChannels, rule.FamilyId, logName);
                     AddChannel(productChannels, product.Id, logName);
                     AddChannel(productProviders, product.Id, provider);
@@ -272,7 +272,7 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildFamilies(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
         AnalysisProfileCatalog.Families
             .Where(family => counts.GetValueOrDefault(family.Id) > 0)
             .OrderBy(family => family.Order)
@@ -288,7 +288,7 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildProducts(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
         AnalysisProfileCatalog.Products
             .Where(product => counts.GetValueOrDefault(product.Id) > 0)
             .Select(product => new AnalysisCount(
@@ -306,7 +306,7 @@ internal sealed class EventAnalysisService
     private static IReadOnlyList<AnalysisCount> BuildCategories(
         IReadOnlyDictionary<string, int> counts,
         IReadOnlyDictionary<string, string> names,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
         counts
             .Where(pair => pair.Value > 0)
             .Select(pair => new AnalysisCount(
@@ -417,13 +417,23 @@ internal sealed class EventAnalysisService
     private static AnalysisPresetSelection? BuildSelection(
         string id,
         string displayName,
-        IReadOnlyDictionary<string, AnalysisEventRule>? positiveRules)
+        IReadOnlyDictionary<string, HashSet<string>>? positiveRules)
     {
         if (positiveRules is null || positiveRules.Count == 0)
             return null;
 
+        // A contagem aceita alias contido no nome; a grade compara o nome inteiro.
+        // Por isso a selecao leva tambem os providers que a contagem de fato aceitou.
         var rules = AnalysisProfileCatalog.Rules
             .Where(rule => positiveRules.ContainsKey(rule.Id))
+            .Select(rule => rule.ProviderAliases.Count == 0
+                ? rule
+                : rule with
+                {
+                    ProviderAliases = Array.AsReadOnly(rule.ProviderAliases
+                        .Union(positiveRules[rule.Id], StringComparer.OrdinalIgnoreCase)
+                        .ToArray())
+                })
             .ToArray();
         return new AnalysisPresetSelection(
             id,
@@ -459,25 +469,32 @@ internal sealed class EventAnalysisService
             StringComparer.Ordinal);
 
     private static void AddRules(
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> rules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> rules,
         string id,
-        IEnumerable<AnalysisEventRule> values)
+        IEnumerable<AnalysisEventRule> values,
+        string provider)
     {
         foreach (var value in values)
-            AddRule(rules, id, value);
+            AddRule(rules, id, value, provider);
     }
 
     private static void AddRule(
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> rules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> rules,
         string id,
-        AnalysisEventRule value)
+        AnalysisEventRule value,
+        string provider)
     {
         if (!rules.TryGetValue(id, out var positive))
         {
-            positive = new Dictionary<string, AnalysisEventRule>(StringComparer.Ordinal);
+            positive = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             rules.Add(id, positive);
         }
-        positive.TryAdd(value.Id, value);
+        if (!positive.TryGetValue(value.Id, out var providers))
+        {
+            providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            positive.Add(value.Id, providers);
+        }
+        providers.Add(provider);
     }
 
     private static void Sort<T>(
