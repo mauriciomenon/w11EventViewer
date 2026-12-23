@@ -138,6 +138,39 @@ public sealed class EventCacheQueryParityTests : IDisposable
     }
 
     [Fact]
+    public void AnalysisSignals_HourIsTheClockHourOnAnyDay()
+    {
+        // 37 h entre registros: passa pelas 24 horas do dia em dias, meses e anos diferentes,
+        // com 29 de fevereiro no caminho. Os registros dos outros casos ficam so entre 0h e 4h.
+        const int hoursBetweenRecords = 37;
+        const int recordCount = 480;
+        var first = new DateTime(2024, 2, 28, 0, 59, 59, DateTimeKind.Utc);
+        var records = Enumerable.Range(0, recordCount)
+            .Select(index => new EventRecord
+            {
+                RecordId = index + 1,
+                TimeCreated = first.AddHours(index * hoursBetweenRecords),
+                EventId = 1,
+                ProviderName = "provider",
+                LogName = "System",
+            })
+            .ToList();
+        var load = _cache.BeginLoad("test:hours", "v1");
+        _cache.InsertBatch(load, records, CancellationToken.None);
+        _cache.CompleteLoad(load);
+
+        var expected = records
+            .GroupBy(record => record.TimeCreated.Hour)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var actual = _cache.AggregateAnalysisSignals(load)
+            .ToDictionary(signal => signal.Hour, signal => signal.Count);
+
+        Assert.Equal(24, expected.Count);
+        Assert.Contains(records, record => record.TimeCreated is { Month: 2, Day: 29 });
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
     public void PageAfter_WalksTheWholeResultInSortOrder()
     {
         const int pageSize = 37;
