@@ -62,6 +62,8 @@ dotnet build w11EventViewer.sln -c Release
 dotnet test w11EventViewer.sln -c Release
 dotnet run --project src/EvtxViewer/EvtxViewer.csproj
 dotnet run --project src/EvtxSmokeTest/EvtxSmokeTest.csproj
+dotnet run -c Release --project src/EvtxSmokeTest/EvtxSmokeTest.csproj -- bench <arquivo.evtx ou canal>
+dotnet run -c Release --project src/EvtxSmokeTest/EvtxSmokeTest.csproj -- checksum <arquivo.evtx ou canal>
 dotnet list w11EventViewer.sln package --vulnerable --include-transitive
 ```
 

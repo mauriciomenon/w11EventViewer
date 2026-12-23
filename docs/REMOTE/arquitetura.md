@@ -50,6 +50,14 @@ Windows-specific via P/Invoke.
 
 - `Native/NativeWevtapi.cs` - assinaturas P/Invoke: EvtQuery, EvtNext, EvtFormatMessage, EvtRender, EvtClose, EvtSeek. Constantes.
 - `EvtxReader.cs` - leitura streaming em lotes de 256. Fecha todos os handles em cancelamento/erro e reutiliza metadata de cada provider durante a carga.
+  `EvtxReadException.ErrorCode` leva o codigo Win32 da falha; a oferta de elevacao usa `IsAccessDenied` (codigo 5), nao o texto da mensagem, que muda com o idioma do Windows.
+- `EventAnalysisSignal.cs` - sinal agregado (log, provider, EventID, nivel, hora, contagem) que o Storage devolve e o Services classifica. Fica no Core para o Storage nao referenciar Services.
+
+### Medicao (EvtxSmokeTest)
+
+- Sem argumentos: enumera os canais locais.
+- `bench <fonte>`: tempo de leitura, carga completa no SQLite, tamanho do cache, consulta, busca textual e analise.
+- `checksum <fonte>`: SHA-256 de todos os campos de todos os eventos, em ordem. Mudanca no leitor so entra se o checksum da mesma fonte ficar igual.
 
 ### Storage (EventCache)
 
