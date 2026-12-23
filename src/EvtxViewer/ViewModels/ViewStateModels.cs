@@ -46,8 +46,6 @@ public sealed class LogNode : ViewModelBase
         string name,
         string? channelName = null,
         bool isGroup = false,
-        bool isDynamic = false,
-        string? customQuery = null,
         string? filterIds = null,
         string? description = null,
         string? systemKey = null,
@@ -56,8 +54,6 @@ public sealed class LogNode : ViewModelBase
         Name = name;
         ChannelName = channelName;
         IsGroup = isGroup;
-        IsDynamic = isDynamic;
-        CustomQuery = customQuery;
         FilterIds = filterIds;
         Description = description;
         SystemKey = systemKey;
@@ -78,8 +74,6 @@ public sealed class LogNode : ViewModelBase
     public string Name { get; }
     public string? ChannelName { get; }
     public bool IsGroup { get; }
-    public bool IsDynamic { get; }
-    public string? CustomQuery { get; }
     public string? FilterIds { get; }
     public string? Description { get; }
     public string? SystemKey { get; }

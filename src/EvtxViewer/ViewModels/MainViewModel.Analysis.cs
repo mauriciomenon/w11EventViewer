@@ -99,7 +99,6 @@ public sealed partial class MainViewModel
         {
             return new LogNode(
                 node.Name,
-                isDynamic: true,
                 description: node.Description,
                 systemKey: key,
                 action: LogNodeAction.Informational)

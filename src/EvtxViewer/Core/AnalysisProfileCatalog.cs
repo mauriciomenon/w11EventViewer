@@ -232,11 +232,6 @@ internal static class AnalysisProfileCatalog
         new(id, familyId, categoryId, categoryName, displayName, null, channelName,
             Text(provider), Ids(eventIds), NoText, AnalysisConfidence.Exact, true, description);
 
-    private static AnalysisEventRule Uncatalogued(string id, string familyId, string categoryId,
-        string categoryName, string displayName, string channelName, int[] eventIds, string description) =>
-        new(id, familyId, categoryId, categoryName, displayName, null, channelName, NoText,
-            Ids(eventIds), NoText, AnalysisConfidence.Uncatalogued, true, description);
-
     private static AnalysisEventRule ProductUncatalogued(string id, string familyId, string categoryId,
         string categoryName, string displayName, string productId, string channelName, string provider,
         int[] eventIds, string description) =>
