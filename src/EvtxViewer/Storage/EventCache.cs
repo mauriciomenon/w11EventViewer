@@ -907,14 +907,36 @@ public sealed class EventCache : IDisposable
     /// Apaga todas as cargas concluidas, menos <paramref name="keep"/> (a que esta na tela), e
     /// devolve o espaco ao sistema. Cargas em andamento, desta janela ou de outra, ficam.
     /// </summary>
+    /// <remarks>
+    /// Apagar centenas de MB leva segundos. O trabalho anda em passos, com o lock do cache solto
+    /// entre eles: quem abre um log durante a limpeza espera um passo, nao a limpeza inteira.
+    /// </remarks>
     /// <returns>Quantas cargas sairam do cache.</returns>
     public int ClearCompletedLoads(CacheLoad? keep)
     {
+        int removed;
         lock (_sync)
         {
             var before = CountCompletedLoads();
-            CleanupCompletedLoads(keep, retained: 0, AllFreePages);
-            return before - CountCompletedLoads();
+            RemoveLoadsBeyondRetention(keep, retained: 0);
+            removed = before - CountCompletedLoads();
+        }
+
+        while (ClearStep(() => DeleteOrphanEvents(ClearEventsPerStep) > 0))
+        {
+        }
+        while (ClearStep(() => ReleaseFreePages(ClearPagesPerStep)))
+        {
+        }
+        return removed;
+    }
+
+    /// <summary>Falso tambem quando o cache foi fechado no meio da limpeza.</summary>
+    private bool ClearStep(Func<bool> step)
+    {
+        lock (_sync)
+        {
+            return !_disposed && step();
         }
     }
 
@@ -925,42 +947,72 @@ public sealed class EventCache : IDisposable
         return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
-    // Paginas livres devolvidas ao sistema por limpeza de rotina; 0 devolve todas.
+    // Paginas livres devolvidas ao sistema por limpeza de rotina.
     private const int VacuumPagesPerCleanup = 256;
-    private const int AllFreePages = 0;
 
-    private void CleanupCompletedLoads(
-        CacheLoad? currentLoad = null,
-        int retained = RetainedLoads,
-        int vacuumPages = VacuumPagesPerCleanup)
+    // Tamanho de cada passo de ClearCompletedLoads; o lock do cache fica preso um passo por vez.
+    private const int ClearEventsPerStep = 2_000;
+    private const int ClearPagesPerStep = 2_048;
+    private const int AllOrphanEvents = -1;
+
+    private void CleanupCompletedLoads(CacheLoad? currentLoad = null)
     {
-        using (var transaction = _connection.BeginTransaction())
-        {
-            RemoveExpiredActiveLoads(transaction);
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            // Primeiro saem de loads as cargas alem da retencao; depois, os eventos que ficaram
-            // sem carga concluida nem em andamento.
-            command.CommandText = """
-                DELETE FROM loads
-                WHERE (load_key, generation) IN (
-                    SELECT load_key, generation
-                    FROM (
-                        SELECT load_key, generation,
-                               ROW_NUMBER() OVER (
-                                   ORDER BY completed_order DESC, load_key, generation
-                               ) AS retention_position
-                        FROM loads
-                    )
-                    WHERE retention_position > $retained
-                      AND NOT (
-                          $protectCurrent=1
-                          AND load_key=$currentLoadKey
-                          AND generation=$currentGeneration
-                      )
-                );
+        RemoveLoadsBeyondRetention(currentLoad, RetainedLoads);
+        DeleteOrphanEvents(AllOrphanEvents);
+        ReleaseFreePages(VacuumPagesPerCleanup);
+    }
 
-                DELETE FROM events
+    /// <summary>Tira de loads as cargas alem da retencao; os eventos delas ficam orfaos.</summary>
+    private void RemoveLoadsBeyondRetention(CacheLoad? currentLoad, int retained)
+    {
+        using var transaction = _connection.BeginTransaction();
+        RemoveExpiredActiveLoads(transaction);
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM loads
+            WHERE (load_key, generation) IN (
+                SELECT load_key, generation
+                FROM (
+                    SELECT load_key, generation,
+                           ROW_NUMBER() OVER (
+                               ORDER BY completed_order DESC, load_key, generation
+                           ) AS retention_position
+                    FROM loads
+                )
+                WHERE retention_position > $retained
+                  AND NOT (
+                      $protectCurrent=1
+                      AND load_key=$currentLoadKey
+                      AND generation=$currentGeneration
+                  )
+            );
+            """;
+        command.Parameters.AddWithValue("$retained", retained);
+        command.Parameters.AddWithValue(
+            "$protectCurrent", currentLoad is null ? 0 : 1);
+        command.Parameters.AddWithValue(
+            "$currentLoadKey", currentLoad?.LoadKey ?? string.Empty);
+        command.Parameters.AddWithValue(
+            "$currentGeneration", currentLoad?.Generation ?? string.Empty);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Apaga ate <paramref name="limit"/> eventos sem carga concluida nem em andamento
+    /// (<see cref="AllOrphanEvents"/> apaga todos). A abertura do cache repete essa limpeza, entao
+    /// um passo interrompido nao deixa lixo para sempre.
+    /// </summary>
+    /// <returns>Quantos eventos sairam.</returns>
+    private int DeleteOrphanEvents(int limit)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = """
+            DELETE FROM events
+            WHERE id IN (
+                SELECT id
+                FROM events
                 WHERE NOT EXISTS (
                       SELECT 1
                       FROM loads
@@ -972,25 +1024,28 @@ public sealed class EventCache : IDisposable
                       FROM active_loads
                       WHERE active_loads.load_key=events.load_key
                         AND active_loads.generation=events.generation
-                  );
-                """;
-            command.Parameters.AddWithValue("$retained", retained);
-            command.Parameters.AddWithValue(
-                "$protectCurrent", currentLoad is null ? 0 : 1);
-            command.Parameters.AddWithValue(
-                "$currentLoadKey", currentLoad?.LoadKey ?? string.Empty);
-            command.Parameters.AddWithValue(
-                "$currentGeneration", currentLoad?.Generation ?? string.Empty);
-            command.ExecuteNonQuery();
-            transaction.Commit();
-        }
-
-        using var maintenance = _connection.CreateCommand();
-        maintenance.CommandText = $"""
-            PRAGMA wal_checkpoint(TRUNCATE);
-            PRAGMA incremental_vacuum({vacuumPages});
+                  )
+                LIMIT $limit
+            );
             """;
-        maintenance.ExecuteNonQuery();
+        command.Parameters.AddWithValue("$limit", limit);
+        return command.ExecuteNonQuery();
+    }
+
+    /// <summary>Devolve ao sistema ate <paramref name="pages"/> paginas livres do arquivo.</summary>
+    /// <returns>Verdadeiro se havia pagina livre antes da chamada.</returns>
+    private bool ReleaseFreePages(int pages)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA freelist_count";
+        var hadFreePages = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+
+        command.CommandText = $"""
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA incremental_vacuum({pages});
+            """;
+        command.ExecuteNonQuery();
+        return hadFreePages;
     }
 
     private void EnsureIncrementalVacuum()

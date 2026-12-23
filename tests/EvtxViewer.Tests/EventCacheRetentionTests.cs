@@ -74,6 +74,45 @@ public sealed class EventCacheRetentionTests : IDisposable
         Assert.Equal(2, _cache.Count(inProgress));
     }
 
+    [Fact]
+    public void ClearCompletedLoads_RemovesEventsAndFreePagesAcrossSeveralSteps()
+    {
+        // A limpeza anda em passos de 2.000 eventos e de 2.048 paginas livres. Duas cargas de
+        // 3.000 eventos com 2 KB de XML cada passam dos dois limites.
+        const int eventsPerRemovedLoad = 3_000;
+        const int keptEvents = 5;
+        var largeXml = "<Event>" + new string('x', 2_000) + "</Event>";
+        CompleteWith(Key(0), eventsPerRemovedLoad, largeXml);
+        var kept = CompleteWith(Key(1), keptEvents, "<Event/>");
+        CompleteWith(Key(2), eventsPerRemovedLoad, largeXml);
+
+        var removed = _cache.ClearCompletedLoads(kept);
+
+        Assert.Equal(2, removed);
+        Assert.Equal(keptEvents, _cache.Count(kept));
+        Assert.Equal(keptEvents, CacheScalar("SELECT COUNT(*) FROM events"));
+        Assert.Equal(0, CacheScalar("PRAGMA freelist_count"));
+    }
+
+    private CacheLoad CompleteWith(string key, int count, string xml)
+    {
+        var load = _cache.BeginLoad(key, Version);
+        _cache.InsertBatch(load, Enumerable.Range(1, count).Select(id => Record(id, xml)).ToList());
+        _cache.CompleteLoad(load);
+        return load;
+    }
+
+    /// <summary>Le o arquivo do cache por fora, para ver tambem o que nenhuma carga alcanca.</summary>
+    private long CacheScalar(string sql)
+    {
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source={Path.Combine(_directory, "cache.sqlite")};Mode=ReadOnly");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return (long)command.ExecuteScalar()!;
+    }
+
     internal CacheLoad Complete(string key)
     {
         var load = _cache.BeginLoad(key, Version);
@@ -84,7 +123,7 @@ public sealed class EventCacheRetentionTests : IDisposable
 
     private static string Key(int index) => "test:" + index;
 
-    internal static EventRecord Record(int id) => new()
+    internal static EventRecord Record(int id, string xml = "<Event/>") => new()
     {
         RecordId = id,
         TimeCreated = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(id),
@@ -93,6 +132,6 @@ public sealed class EventCacheRetentionTests : IDisposable
         LogName = "Application",
         MachineName = "HOST",
         Level = 4,
-        Xml = "<Event/>",
+        Xml = xml,
     };
 }

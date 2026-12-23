@@ -1084,6 +1084,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (!_dialogs.Confirm(ClearCacheTitle, ClearCacheQuestion))
             return;
 
+        Log("Limpando o cache...");
         TrackTask(ClearCacheAsync(_currentCacheLoad));
     }
 
