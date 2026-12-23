@@ -166,7 +166,7 @@ internal sealed class EventAnalysisService
         foreach (var (logName, provider, product, _) in sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (product is null)
+            if (product is null || string.IsNullOrWhiteSpace(logName))
                 continue;
 
             foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>

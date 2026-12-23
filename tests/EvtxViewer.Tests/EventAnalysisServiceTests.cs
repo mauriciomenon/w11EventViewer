@@ -135,6 +135,17 @@ public sealed class EventAnalysisServiceTests : IDisposable
             Describe(result).Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public async Task EventoSemCanal_DeProdutoConhecido_NaoDerrubaAAnalise()
+    {
+        var load = Load(Record(string.Empty, "Avast Antivirus", 1, "scan finished"));
+
+        var result = await AnalyzeAsync(load);
+
+        Assert.Equal(1, Assert.Single(result.Products).Count);
+        Assert.Equal("Eventos gerais", Assert.Single(result.Categories).DisplayName);
+    }
+
     private static IEnumerable<string> Describe(EventAnalysisResult result) =>
         result.Families.Select(item => Describe("familia", item))
             .Concat(result.Products.Select(item => Describe("produto", item)))
