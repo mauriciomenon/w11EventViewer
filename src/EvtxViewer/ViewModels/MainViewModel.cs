@@ -56,6 +56,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private EventSort _sort = new();
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
+    private const string UnknownHostDisplay = "Host: nao informado";
 
     /// <summary>Total de eventos carregados no cache para a carga atual.</summary>
     public int BufferedCount => _bufferedCount;
@@ -65,7 +66,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private EventRecord? _selectedEvent;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
     private string _activeSourceDisplay = "Fonte: nao selecionada";
-    private string _activeHostDisplay = "Host: nao informado";
+    private string _activeHostDisplay = UnknownHostDisplay;
     private string _filterDescription = "sem filtro";
     private bool _isLoading;
     private int _progress;
@@ -370,31 +371,37 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         CommandManager.InvalidateRequerySuggested();
 
         var loadKey = request.CacheKey;
-        var sourceVersion = GetSourceVersion(request);
-        _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
-
-        // Arquivos sao imutaveis para uma versao de tamanho/data. Canais ao vivo sempre recarregam.
-        if (request.Kind == LoadKind.File && !forceReload)
+        string sourceVersion;
+        CacheLoad? cachedLoad = null;
+        try
         {
-            var cachedLoad = _cache.TryGetCompletedLoad(loadKey, sourceVersion);
-            if (cachedLoad is not null)
-            {
-                lock (_operationSync)
-                {
-                    if (ReferenceEquals(_loadCts, cts))
-                        _loadCts = null;
-                    cts.Dispose();
-                }
-                _currentCacheLoad = cachedLoad;
-                _currentLoadComplete = true;
-                IsLoading = false;
-                UpdateActiveHost(cachedLoad);
-                Log($"Cache-hit {loadKey}. Sem releitura.");
-                RefreshFilter();
-                RefreshCompletedAnalysis();
-                CommandManager.InvalidateRequerySuggested();
-                return;
-            }
+            sourceVersion = GetSourceVersion(request);
+            _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
+
+            // Arquivos sao imutaveis para uma versao de tamanho/data. Canais ao vivo sempre recarregam.
+            if (request.Kind == LoadKind.File && !forceReload)
+                cachedLoad = _cache.TryGetCompletedLoad(loadKey, sourceVersion);
+        }
+        catch (Exception ex)
+        {
+            // Arquivo apagado ou cache ocupado: a carga termina aqui, sem deixar a tela em "Carregando".
+            HandleLoadFailure(ex, label, generation, cts);
+            ReleaseLoad(cts);
+            return;
+        }
+
+        if (cachedLoad is not null)
+        {
+            ReleaseLoad(cts);
+            _currentCacheLoad = cachedLoad;
+            _currentLoadComplete = true;
+            IsLoading = false;
+            UpdateActiveHost(cachedLoad);
+            Log($"Cache-hit {loadKey}. Sem releitura.");
+            RefreshFilter();
+            RefreshCompletedAnalysis();
+            CommandManager.InvalidateRequerySuggested();
+            return;
         }
 
         Log($"Iniciando carga: {label}");
@@ -451,10 +458,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             {
                 if (!IsCurrentLoad(generation, cts))
                     return;
-                _currentCacheLoad = null;
-                _currentLoadComplete = false;
-                IsLoading = false;
-                ClearLoadedState();
+                ResetUnfinishedLoad();
                 StatusText = "Carga cancelada.";
                 Log("Carga cancelada.");
                 CommandManager.InvalidateRequerySuggested();
@@ -468,12 +472,17 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         finally
         {
-            lock (_operationSync)
-            {
-                if (ReferenceEquals(_loadCts, cts))
-                    _loadCts = null;
-                cts.Dispose();
-            }
+            ReleaseLoad(cts);
+        }
+    }
+
+    private void ReleaseLoad(CancellationTokenSource loadCts)
+    {
+        lock (_operationSync)
+        {
+            if (ReferenceEquals(_loadCts, loadCts))
+                _loadCts = null;
+            loadCts.Dispose();
         }
     }
 
@@ -514,10 +523,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (!IsCurrentLoad(generation, cts))
             return;
 
-        _currentCacheLoad = null;
-        _currentLoadComplete = false;
-        IsLoading = false;
-        ClearLoadedState();
+        ResetUnfinishedLoad();
         if (ex is EvtxReadException evtxError)
         {
             StatusText = "Indisponivel: " + evtxError.Message;
@@ -537,6 +543,17 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             Log("ERRO carga: " + ex);
         }
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Estado da tela quando a carga atual e cancelada ou falha.</summary>
+    private void ResetUnfinishedLoad()
+    {
+        _currentCacheLoad = null;
+        _currentLoadComplete = false;
+        IsLoading = false;
+        ClearLoadedState();
+        if (_lastLoad?.IsLocalMachine != true)
+            ActiveHostDisplay = UnknownHostDisplay;
     }
 
     /// <summary>Promove a proxima pagina filtrada do cache para a grid.</summary>
@@ -863,14 +880,14 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             var hosts = _cache.GetDistinctMachineNames(load);
             ActiveHostDisplay = hosts.Count switch
             {
-                0 => "Host: nao informado",
+                0 => UnknownHostDisplay,
                 1 => "Host: " + hosts[0],
                 _ => "Hosts no arquivo: " + hosts.Count
             };
         }
         catch (Exception ex)
         {
-            ActiveHostDisplay = "Host: nao informado";
+            ActiveHostDisplay = UnknownHostDisplay;
             Log("ERRO ao identificar host da fonte: " + ex.Message);
         }
     }

@@ -167,4 +167,26 @@ public sealed class MainViewModelTests : IClassFixture<WpfDispatcherFixture>, ID
             await WaitUntilAsync(() => viewModel.Events.Count > 0, "grade preenchida pelo cache");
         });
     }
+
+    [Fact]
+    public async Task Atualizar_arquivo_apagado_encerra_a_carga_com_erro()
+    {
+        var path = CreateCachedFile("apagado.evtx", 1, "PC-A");
+
+        await WithViewModelAsync(restoreLastLoad: false, async viewModel =>
+        {
+            await _dispatcher.InvokeAsync(() => viewModel.OpenEvtxPath(path));
+            File.Delete(path);
+
+            // Excecao fora do comando e capturada aqui para conferir o estado que fica na tela.
+            await _dispatcher.InvokeAsync(() => Record.Exception(() => viewModel.RefreshCommand.Execute(null)));
+
+            await _dispatcher.InvokeAsync(() =>
+            {
+                Assert.False(viewModel.IsLoading);
+                Assert.StartsWith("Erro: ", viewModel.StatusText);
+                Assert.Equal("Host: nao informado", viewModel.ActiveHostDisplay);
+            });
+        });
+    }
 }
