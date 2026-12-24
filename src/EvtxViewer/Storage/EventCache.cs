@@ -925,10 +925,30 @@ public sealed class EventCache : IDisposable
         while (ClearStep(() => DeleteOrphanEvents(ClearEventsPerStep) > 0))
         {
         }
-        while (ClearStep(() => ReleaseFreePages(ClearPagesPerStep)))
+
+        // O total de passos sai das paginas livres contadas antes do primeiro: o laco tem fim
+        // mesmo se outro processo mexer nessa lista entre um passo e outro.
+        for (var steps = CountReleaseSteps();
+             steps > 0 && ClearStep(() => ReleaseFreePages(ClearPagesPerStep));
+             steps--)
         {
         }
         return removed;
+    }
+
+    /// <summary>
+    /// Passos de <see cref="ReleaseFreePages"/> que bastam para as paginas livres de agora.
+    /// </summary>
+    private int CountReleaseSteps()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+                return 0;
+
+            using var command = _connection.CreateCommand();
+            return CountFreePages(command) / ClearPagesPerStep + StepsBeyondFullOnes;
+        }
     }
 
     /// <summary>Falso tambem quando o cache foi fechado no meio da limpeza.</summary>
@@ -954,6 +974,9 @@ public sealed class EventCache : IDisposable
     private const int ClearEventsPerStep = 2_000;
     private const int ClearPagesPerStep = 2_048;
     private const int AllOrphanEvents = -1;
+
+    // Alem dos passos cheios: o do resto que nao enche um passo e o final, que so faz o checkpoint.
+    private const int StepsBeyondFullOnes = 2;
 
     private void CleanupCompletedLoads(CacheLoad? currentLoad = null)
     {

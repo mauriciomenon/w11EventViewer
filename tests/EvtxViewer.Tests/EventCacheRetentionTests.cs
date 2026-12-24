@@ -92,6 +92,12 @@ public sealed class EventCacheRetentionTests : IDisposable
         Assert.Equal(keptEvents, _cache.Count(kept));
         Assert.Equal(keptEvents, CacheScalar("SELECT COUNT(*) FROM events"));
         Assert.Equal(0, CacheScalar("PRAGMA freelist_count"));
+
+        // O arquivo ja encolheu ate o tamanho que o banco declara: o espaco voltou ao sistema na
+        // hora, nao ficou para o proximo checkpoint.
+        Assert.Equal(
+            CacheScalar("PRAGMA page_count") * CacheScalar("PRAGMA page_size"),
+            new FileInfo(Path.Combine(_directory, "cache.sqlite")).Length);
     }
 
     private CacheLoad CompleteWith(string key, int count, string xml)

@@ -50,9 +50,15 @@ public sealed class LayerRulesTests
     /// <c>EvtxViewer.Services.Tipo</c>, e <c>using Services;</c> ou <c>using S = Services;</c>
     /// importam a camada: o nome curto tambem conta.
     /// </summary>
-    private static bool IsRelativeReference(string line, string name) =>
-        name.StartsWith(RootNamespace, StringComparison.Ordinal)
-        && Regex.IsMatch(line, $@"(?<![\w.]){Regex.Escape(name[RootNamespace.Length..])}(\.[A-Z]|\s*;)");
+    private static bool IsRelativeReference(string line, string name)
+    {
+        if (!name.StartsWith(RootNamespace, StringComparison.Ordinal))
+            return false;
+
+        var layer = Regex.Escape(name[RootNamespace.Length..]);
+        return Regex.IsMatch(line, $@"(?<![\w.]){layer}\.[A-Z]")
+            || Regex.IsMatch(line, $@"^\s*(global\s+)?using\s+(static\s+)?(\w+\s*=\s*)?{layer}\s*;");
+    }
 
     private static string FindRepositoryRoot()
     {
