@@ -39,8 +39,7 @@ public sealed class LayerRulesTests
             // Para o compilador "@Services" e o mesmo identificador que "Services".
             let code = line.Replace("@", string.Empty, StringComparison.Ordinal)
             from name in forbidden
-            where code.Contains(name + ".", StringComparison.Ordinal)
-                || code.Contains(name + ";", StringComparison.Ordinal)
+            where Regex.IsMatch(code, $@"{Regex.Escape(name)}\s*[.;]")
                 || IsRelativeReference(code, name)
             select $"{Path.GetFileName(file)}: {line.Trim()}";
 
