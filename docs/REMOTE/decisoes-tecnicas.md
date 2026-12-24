@@ -147,6 +147,12 @@ atras de `IEventDialogs`.
 **Rationale:** separar em varios projetos custaria mais que o problema; o teste falha na mesma hora em que a
 quebra entra.
 
+**Limite:** o teste compara texto, linha por linha, e pega a escrita comum: `using`, nome completo, nome curto
+da pasta, alias, identificador com `@` e espaco antes do `;`. Escrita feita para escapar passa: alias do
+namespace raiz (`using EV = EvtxViewer;` e depois `EV.Services.Tipo`), espaco em volta do ponto e diretiva
+partida em duas linhas.
+Nenhuma dessas formas existe no codigo; barrar todas pede analise de simbolos, nao de texto.
+
 ---
 
 ## D-09 Evento sem mensagem e registro ignorado (0.9.0)
