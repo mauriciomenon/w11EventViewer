@@ -36,10 +36,12 @@ public sealed class LayerRulesTests
             from file in files
             from line in File.ReadLines(file)
             where !line.TrimStart().StartsWith("//", StringComparison.Ordinal)
+            // Para o compilador "@Services" e o mesmo identificador que "Services".
+            let code = line.Replace("@", string.Empty, StringComparison.Ordinal)
             from name in forbidden
-            where line.Contains(name + ".", StringComparison.Ordinal)
-                || line.Contains(name + ";", StringComparison.Ordinal)
-                || IsRelativeReference(line, name)
+            where code.Contains(name + ".", StringComparison.Ordinal)
+                || code.Contains(name + ";", StringComparison.Ordinal)
+                || IsRelativeReference(code, name)
             select $"{Path.GetFileName(file)}: {line.Trim()}";
 
         Assert.Empty(violations);
