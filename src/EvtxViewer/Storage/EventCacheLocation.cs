@@ -8,8 +8,7 @@ namespace EvtxViewer.Storage;
 internal static class EventCacheLocation
 {
     public static string GetDefaultPath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "smin_event_viewer",
+        AppIdentity.DataDirectory,
         "events-" + ReadMachineGuid() + ".sqlite");
 
     private static string ReadMachineGuid()

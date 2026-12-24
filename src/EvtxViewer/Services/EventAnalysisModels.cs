@@ -8,13 +8,11 @@ internal enum AnalysisScope
     CurrentFilter
 }
 
-internal sealed record EventAnalysisSignal(
-    string LogName,
-    string Provider,
-    int EventId,
-    byte Level,
-    int Hour,
-    int Count);
+internal static class AnalysisScopeText
+{
+    public static string Describe(this AnalysisScope scope) =>
+        scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual";
+}
 
 internal sealed record AnalysisCount(
     string Id,

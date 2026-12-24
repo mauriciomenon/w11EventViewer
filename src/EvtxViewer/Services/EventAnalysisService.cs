@@ -6,8 +6,10 @@ namespace EvtxViewer.Services;
 
 internal sealed class EventAnalysisService
 {
-    private const string GeneralCategoryId = "general";
-    private const string GeneralCategoryName = "Eventos gerais";
+    private const int MaxProviders = 10;
+    private const int MaxEventIds = 15;
+    private const int HoursPerDay = 24;
+    private const char SourceKeySeparator = '\u001F';
     private readonly EventCache _cache;
 
     public EventAnalysisService(EventCache cache)
@@ -42,39 +44,47 @@ internal sealed class EventAnalysisService
         var familyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var productCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var categoryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var familyRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var familyRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var productRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var productRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var categoryRules = new Dictionary<string, Dictionary<string, AnalysisEventRule>>(
+        var categoryRules = new Dictionary<string, Dictionary<string, HashSet<string>>>(
             StringComparer.Ordinal);
-        var categoryNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var categoryNames = new Dictionary<string, (string FamilyId, string Name)>(StringComparer.Ordinal);
         var familyChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productChannels = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var productProviders = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        // Canal e provider se repetem em muitos sinais e sao comparados sem diferenciar maiusculas.
+        var sources = new Dictionary<string, SourceProfile>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
             scopedCount = checked(scopedCount + signal.Count);
-            var product = MatchProduct(signal);
-            var matchingRules = AnalysisProfileCatalog.Rules
-                .Where(rule => rule.Confidence != AnalysisConfidence.Textual
-                    && Matches(rule, signal, product))
+            var sourceKey = signal.LogName + SourceKeySeparator + signal.Provider;
+            if (!sources.TryGetValue(sourceKey, out var source))
+            {
+                source = ClassifySource(signal.LogName, signal.Provider);
+                sources.Add(sourceKey, source);
+            }
+            var product = source.Product;
+            var matchingRules = source.Rules
+                .Where(rule => rule.EventIds.Count == 0 || rule.EventIds.Contains(signal.EventId))
                 .ToArray();
 
             foreach (var familyGroup in matchingRules.GroupBy(rule => rule.FamilyId))
             {
                 Add(familyCounts, familyGroup.Key, signal.Count);
-                AddRules(familyRules, familyGroup.Key, familyGroup);
+                AddRules(familyRules, familyGroup.Key, familyGroup, signal.Provider);
                 AddChannel(familyChannels, familyGroup.Key, signal.LogName);
             }
 
             foreach (var rule in matchingRules)
             {
-                Add(categoryCounts, rule.CategoryId, signal.Count);
-                categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                AddRule(categoryRules, rule.CategoryId, rule);
+                var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
+                Add(categoryCounts, categoryKey, signal.Count);
+                categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
+                AddRule(categoryRules, categoryKey, rule, signal.Provider);
             }
 
             if (product is null)
@@ -88,20 +98,21 @@ internal sealed class EventAnalysisService
                 .ToArray();
             if (productMatches.Length > 0)
             {
-                AddRules(productRules, product.Id, productMatches);
+                AddRules(productRules, product.Id, productMatches, signal.Provider);
                 continue;
             }
 
-            if (!matchingRules.Any(rule => rule.FamilyId == "antivirus"))
-                Add(familyCounts, "antivirus", signal.Count);
-            Add(categoryCounts, GeneralCategoryId, signal.Count);
-            categoryNames.TryAdd(GeneralCategoryId, GeneralCategoryName);
+            if (!matchingRules.Any(rule => rule.FamilyId == AnalysisProfileCatalog.AntivirusFamilyId))
+                Add(familyCounts, AnalysisProfileCatalog.AntivirusFamilyId, signal.Count);
+            var generalKey = CategoryKey(AnalysisProfileCatalog.AntivirusFamilyId, AnalysisProfileCatalog.GeneralCategoryId);
+            Add(categoryCounts, generalKey, signal.Count);
+            categoryNames.TryAdd(generalKey, (AnalysisProfileCatalog.AntivirusFamilyId, AnalysisProfileCatalog.GeneralCategoryName));
         }
 
         AddTextualCounts(
             load,
             query,
-            signals,
+            sources.Values,
             familyRules,
             productRules,
             categoryRules,
@@ -142,63 +153,47 @@ internal sealed class EventAnalysisService
     private void AddTextualCounts(
         CacheLoad load,
         EventQuerySpec query,
-        IReadOnlyList<EventAnalysisSignal> signals,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> familyRules,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> productRules,
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> categoryRules,
+        IEnumerable<SourceProfile> sources,
+        Dictionary<string, Dictionary<string, HashSet<string>>> familyRules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> productRules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> categoryRules,
         Dictionary<string, int> categoryCounts,
-        Dictionary<string, string> categoryNames,
+        Dictionary<string, (string FamilyId, string Name)> categoryNames,
         Dictionary<string, HashSet<string>> familyChannels,
         Dictionary<string, HashSet<string>> productChannels,
         Dictionary<string, HashSet<string>> productProviders,
         CancellationToken cancellationToken)
     {
-        var observedProviders = new Dictionary<string, HashSet<string>>(
-            StringComparer.OrdinalIgnoreCase);
-        foreach (var signal in signals)
+        foreach (var (logName, provider, product, _) in sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!observedProviders.TryGetValue(signal.LogName, out var providers))
-            {
-                providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                observedProviders.Add(signal.LogName, providers);
-            }
-            providers.Add(signal.Provider);
-        }
+            if (product is null || string.IsNullOrWhiteSpace(logName))
+                continue;
 
-        foreach (var (logName, providers) in observedProviders)
-        {
-            foreach (var provider in providers)
+            foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>
+                         rule.ProductId == product.Id
+                         && rule.Confidence == AnalysisConfidence.Textual))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var product = MatchProduct(logName, provider);
-                if (product is null)
+                var count = _cache.CountAnalysisTextMatches(
+                    load,
+                    query,
+                    logName,
+                    provider,
+                    rule.MessageTerms,
+                    cancellationToken);
+                if (count == 0)
                     continue;
 
-                foreach (var rule in AnalysisProfileCatalog.Rules.Where(rule =>
-                             rule.ProductId == product.Id
-                             && rule.Confidence == AnalysisConfidence.Textual))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var count = _cache.CountAnalysisTextMatches(
-                        load,
-                        query,
-                        logName,
-                        provider,
-                        rule.MessageTerms,
-                        cancellationToken);
-                    if (count == 0)
-                        continue;
-
-                    Add(categoryCounts, rule.CategoryId, count);
-                    categoryNames.TryAdd(rule.CategoryId, rule.CategoryName);
-                    AddRule(categoryRules, rule.CategoryId, rule);
-                    AddRule(familyRules, rule.FamilyId, rule);
-                    AddRule(productRules, product.Id, rule);
-                    AddChannel(familyChannels, rule.FamilyId, logName);
-                    AddChannel(productChannels, product.Id, logName);
-                    AddChannel(productProviders, product.Id, provider);
-                }
+                var categoryKey = CategoryKey(rule.FamilyId, rule.CategoryId);
+                Add(categoryCounts, categoryKey, count);
+                categoryNames.TryAdd(categoryKey, (rule.FamilyId, rule.CategoryName));
+                AddRule(categoryRules, categoryKey, rule, provider);
+                AddRule(familyRules, rule.FamilyId, rule, provider);
+                AddRule(productRules, product.Id, rule, provider);
+                AddChannel(familyChannels, rule.FamilyId, logName);
+                AddChannel(productChannels, product.Id, logName);
+                AddChannel(productProviders, product.Id, provider);
             }
         }
     }
@@ -221,15 +216,29 @@ internal sealed class EventAnalysisService
             _ => throw new ArgumentOutOfRangeException(nameof(scope))
         };
 
-    private static bool Matches(
+    private static SourceProfile ClassifySource(string logName, string provider)
+    {
+        var product = MatchProduct(logName, provider);
+        return new SourceProfile(
+            logName,
+            provider,
+            product,
+            AnalysisProfileCatalog.Rules
+                .Where(rule => rule.Confidence != AnalysisConfidence.Textual
+                    && MatchesSource(rule, logName, provider, product))
+                .ToArray());
+    }
+
+    private static bool MatchesSource(
         AnalysisEventRule rule,
-        EventAnalysisSignal signal,
+        string logName,
+        string provider,
         AnalysisProductProfile? product)
     {
         if (!string.IsNullOrWhiteSpace(rule.ChannelName)
             && !string.Equals(
                 rule.ChannelName,
-                signal.LogName,
+                logName,
                 StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -237,19 +246,13 @@ internal sealed class EventAnalysisService
 
         if (rule.ProviderAliases.Count > 0
             && !rule.ProviderAliases.Any(alias =>
-                AnalysisProfileCatalog.MatchesIdentity(signal.Provider, alias)))
+                AnalysisProfileCatalog.MatchesIdentity(provider, alias)))
         {
             return false;
         }
 
-        if (rule.ProductId is not null && rule.ProductId != product?.Id)
-            return false;
-
-        return rule.EventIds.Count == 0 || rule.EventIds.Contains(signal.EventId);
+        return rule.ProductId is null || rule.ProductId == product?.Id;
     }
-
-    private static AnalysisProductProfile? MatchProduct(EventAnalysisSignal signal) =>
-        MatchProduct(signal.LogName, signal.Provider);
 
     private static AnalysisProductProfile? MatchProduct(string logName, string provider)
     {
@@ -272,7 +275,7 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildFamilies(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
         AnalysisProfileCatalog.Families
             .Where(family => counts.GetValueOrDefault(family.Id) > 0)
             .OrderBy(family => family.Order)
@@ -288,7 +291,7 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildProducts(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules) =>
         AnalysisProfileCatalog.Products
             .Where(product => counts.GetValueOrDefault(product.Id) > 0)
             .Select(product => new AnalysisCount(
@@ -305,21 +308,36 @@ internal sealed class EventAnalysisService
 
     private static IReadOnlyList<AnalysisCount> BuildCategories(
         IReadOnlyDictionary<string, int> counts,
-        IReadOnlyDictionary<string, string> names,
-        IReadOnlyDictionary<string, Dictionary<string, AnalysisEventRule>> positiveRules) =>
-        counts
+        IReadOnlyDictionary<string, (string FamilyId, string Name)> names,
+        IReadOnlyDictionary<string, Dictionary<string, HashSet<string>>> positiveRules)
+    {
+        // Nome igual em familias diferentes leva o nome da familia, senao as linhas ficam indistinguiveis.
+        var repeatedNames = names.Values
+            .GroupBy(category => category.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return counts
             .Where(pair => pair.Value > 0)
-            .Select(pair => new AnalysisCount(
-                pair.Key,
-                names[pair.Key],
-                pair.Value,
-                BuildSelection(
+            .Select(pair =>
+            {
+                var (familyId, name) = names[pair.Key];
+                var displayName = repeatedNames.Contains(name)
+                    ? name + " - " + AnalysisProfileCatalog.Families.Single(family => family.Id == familyId).DisplayName
+                    : name;
+                return new AnalysisCount(
                     pair.Key,
-                    names[pair.Key],
-                    positiveRules.GetValueOrDefault(pair.Key))))
+                    displayName,
+                    pair.Value,
+                    BuildSelection(
+                        pair.Key,
+                        displayName,
+                        positiveRules.GetValueOrDefault(pair.Key)));
+            })
             .OrderByDescending(item => item.Count)
             .ThenBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
 
     private static IReadOnlyList<AnalysisCount> BuildProviders(
         IReadOnlyList<EventAnalysisSignal> signals,
@@ -348,7 +366,7 @@ internal sealed class EventAnalysisService
                     : StringComparer.OrdinalIgnoreCase.Compare(left.DisplayName, right.DisplayName);
             },
             cancellationToken);
-        return ranked.Count <= 10 ? ranked : ranked.GetRange(0, 10);
+        return ranked.Count <= MaxProviders ? ranked : ranked.GetRange(0, MaxProviders);
     }
 
     private static IReadOnlyList<AnalysisCount> BuildEventIds(
@@ -378,8 +396,8 @@ internal sealed class EventAnalysisService
             },
             cancellationToken);
 
-        var result = new List<AnalysisCount>(Math.Min(ranked.Count, 15));
-        for (var index = 0; index < ranked.Count && index < 15; index++)
+        var result = new List<AnalysisCount>(Math.Min(ranked.Count, MaxEventIds));
+        for (var index = 0; index < ranked.Count && index < MaxEventIds; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = ranked[index];
@@ -393,11 +411,11 @@ internal sealed class EventAnalysisService
         IReadOnlyList<EventAnalysisSignal> signals,
         CancellationToken cancellationToken)
     {
-        var counts = new int[24];
+        var counts = new int[HoursPerDay];
         foreach (var signal in signals)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (signal.Hour is >= 0 and < 24)
+            if (signal.Hour is >= 0 and < HoursPerDay)
                 counts[signal.Hour] = checked(counts[signal.Hour] + signal.Count);
         }
 
@@ -417,19 +435,33 @@ internal sealed class EventAnalysisService
     private static AnalysisPresetSelection? BuildSelection(
         string id,
         string displayName,
-        IReadOnlyDictionary<string, AnalysisEventRule>? positiveRules)
+        IReadOnlyDictionary<string, HashSet<string>>? positiveRules)
     {
         if (positiveRules is null || positiveRules.Count == 0)
             return null;
 
+        // A contagem aceita alias contido no nome; a grade compara o nome inteiro.
+        // Por isso a selecao leva tambem os providers que a contagem de fato aceitou.
         var rules = AnalysisProfileCatalog.Rules
             .Where(rule => positiveRules.ContainsKey(rule.Id))
+            .Select(rule => rule.ProviderAliases.Count == 0
+                ? rule
+                : rule with
+                {
+                    ProviderAliases = Array.AsReadOnly(rule.ProviderAliases
+                        .Union(positiveRules[rule.Id], StringComparer.OrdinalIgnoreCase)
+                        .ToArray())
+                })
             .ToArray();
         return new AnalysisPresetSelection(
             id,
             displayName,
             Array.AsReadOnly(rules));
     }
+
+    /// <summary>O id da categoria so e unico dentro da familia.</summary>
+    private static string CategoryKey(string familyId, string categoryId) =>
+        familyId + "/" + categoryId;
 
     private static void Add(Dictionary<string, int> counts, string id, int count) =>
         counts[id] = checked(counts.GetValueOrDefault(id) + count);
@@ -459,25 +491,32 @@ internal sealed class EventAnalysisService
             StringComparer.Ordinal);
 
     private static void AddRules(
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> rules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> rules,
         string id,
-        IEnumerable<AnalysisEventRule> values)
+        IEnumerable<AnalysisEventRule> values,
+        string provider)
     {
         foreach (var value in values)
-            AddRule(rules, id, value);
+            AddRule(rules, id, value, provider);
     }
 
     private static void AddRule(
-        Dictionary<string, Dictionary<string, AnalysisEventRule>> rules,
+        Dictionary<string, Dictionary<string, HashSet<string>>> rules,
         string id,
-        AnalysisEventRule value)
+        AnalysisEventRule value,
+        string provider)
     {
         if (!rules.TryGetValue(id, out var positive))
         {
-            positive = new Dictionary<string, AnalysisEventRule>(StringComparer.Ordinal);
+            positive = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             rules.Add(id, positive);
         }
-        positive.TryAdd(value.Id, value);
+        if (!positive.TryGetValue(value.Id, out var providers))
+        {
+            providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            positive.Add(value.Id, providers);
+        }
+        providers.Add(provider);
     }
 
     private static void Sort<T>(
@@ -499,4 +538,10 @@ internal sealed class EventAnalysisService
         }
         cancellationToken.ThrowIfCancellationRequested();
     }
+
+    private sealed record SourceProfile(
+        string LogName,
+        string Provider,
+        AnalysisProductProfile? Product,
+        IReadOnlyList<AnalysisEventRule> Rules);
 }

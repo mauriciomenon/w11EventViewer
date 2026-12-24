@@ -4,7 +4,6 @@ using System.IO;
 using System.Text.Json;
 using EvtxViewer.Core;
 using EvtxViewer.Models;
-using EvtxViewer.Services;
 using Microsoft.Data.Sqlite;
 
 namespace EvtxViewer.Storage;
@@ -306,20 +305,10 @@ public sealed class EventCache : IDisposable
         EventQuerySpec? query = null,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureReadable(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
-        command.CommandText = "SELECT COUNT(*) FROM events WHERE " + where;
-        object? scalar;
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-            scalar = TranslateCancellation(command.ExecuteScalar, cancellationToken);
-        var result = Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        using var read = BeginRead(load, query, cancellationToken);
+        read.Command.CommandText = "SELECT COUNT(*) FROM events WHERE " + read.Where;
+        var result = read.Scalar();
+        read.Complete();
         return result;
     }
 
@@ -327,34 +316,16 @@ public sealed class EventCache : IDisposable
         CacheLoad load,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureCompleted(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
+        using var read = BeginRead(load, null, cancellationToken, requireCompleted: true);
+        read.Command.CommandText = $"""
             SELECT DISTINCT TRIM(machine)
             FROM events
-            WHERE load_key=$loadKey
-              AND generation=$generation
+            WHERE {read.Where}
               AND TRIM(machine) <> ''
             ORDER BY TRIM(machine) COLLATE ORDINAL_NOCASE
             """;
-        AddLoadParameters(command, load);
-
-        var machines = new List<string>();
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
-        {
-            while (TranslateCancellation(reader.Read, cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                machines.Add(reader.GetString(0));
-            }
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        var machines = read.Rows(reader => reader.GetString(0)).ToList();
+        read.Complete();
         return machines;
     }
 
@@ -363,44 +334,27 @@ public sealed class EventCache : IDisposable
         EventQuerySpec? query = null,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureCompleted(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
-        command.CommandText = $"""
+        using var read = BeginRead(load, query, cancellationToken, requireCompleted: true);
+        read.Command.CommandText = $"""
             SELECT log_name,
                    provider,
                    event_id,
                    level,
-                   CAST(strftime('%H', time_created) AS INTEGER) AS hour,
+                   (time_ticks / {TimeSpan.TicksPerHour}) % {HoursPerDay} AS hour,
                    COUNT(*) AS quantity
             FROM events
-            WHERE {where}
+            WHERE {read.Where}
             GROUP BY log_name, provider, event_id, level, hour
             ORDER BY quantity DESC
             """;
-
-        var result = new List<EventAnalysisSignal>();
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
-        {
-            while (TranslateCancellation(reader.Read, cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                result.Add(new EventAnalysisSignal(
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetInt32(2),
-                    checked((byte)reader.GetInt64(3)),
-                    reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
-                    reader.GetInt32(5)));
-            }
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        var result = read.Rows(reader => new EventAnalysisSignal(
+            reader.GetString(0),
+            reader.GetString(1),
+            reader.GetInt32(2),
+            checked((byte)reader.GetInt64(3)),
+            reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
+            reader.GetInt32(5))).ToList();
+        read.Complete();
         return result;
     }
 
@@ -418,20 +372,14 @@ public sealed class EventCache : IDisposable
         if (terms.Count == 0)
             throw new ArgumentException("At least one analysis term is required.", nameof(terms));
 
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureCompleted(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
-        command.Parameters.AddWithValue("$textualLog", logName);
-        command.Parameters.AddWithValue("$textualProvider", provider);
-        command.Parameters.AddWithValue("$textualTerms", JsonSerializer.Serialize(terms));
-        command.CommandText = $"""
+        using var read = BeginRead(load, query, cancellationToken, requireCompleted: true);
+        read.Command.Parameters.AddWithValue("$textualLog", logName);
+        read.Command.Parameters.AddWithValue("$textualProvider", provider);
+        read.Command.Parameters.AddWithValue("$textualTerms", JsonSerializer.Serialize(terms));
+        read.Command.CommandText = $"""
             SELECT COUNT(*)
             FROM events
-            WHERE {where}
+            WHERE {read.Where}
               AND log_name COLLATE ORDINAL_NOCASE=$textualLog
               AND provider COLLATE ORDINAL_NOCASE=$textualProvider
               AND EXISTS (
@@ -441,29 +389,9 @@ public sealed class EventCache : IDisposable
                      OR contains_ordinal_nocase(xml, CAST(term.value AS TEXT))
               )
             """;
-
-        object? scalar;
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-            scalar = TranslateCancellation(command.ExecuteScalar, cancellationToken);
-        var result = Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        var result = read.Scalar();
+        read.Complete();
         return result;
-    }
-
-    public (List<EventRecord> records, long lastId) PageAfter(
-        CacheLoad load,
-        long lastId,
-        int limit,
-        EventQuerySpec? query = null)
-    {
-        var (records, cursor) = PageAfter(
-            load,
-            lastId == 0 ? null : new EventPageCursor(lastId, lastId),
-            limit,
-            query,
-            new EventSort());
-        return (records, cursor?.Id ?? lastId);
     }
 
     public (List<EventRecord> records, EventPageCursor? cursor) PageAfter(
@@ -477,45 +405,32 @@ public sealed class EventCache : IDisposable
         if (limit <= 0)
             throw new ArgumentOutOfRangeException(nameof(limit));
 
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureReadable(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
+        using var read = BeginRead(load, query, cancellationToken);
         var effectiveSort = sort ?? new EventSort();
         var sortExpression = GetSortExpression(effectiveSort.Field);
         var cursorCondition = BuildCursorCondition(
-            command, effectiveSort, sortExpression, cursor);
-        var direction = effectiveSort.Descending ? "DESC" : "ASC";
-        command.CommandText = $"""
-            SELECT id, record_id, time_created, event_id, qualifiers, level, level_name,
-                   provider, provider_guid, log_name, machine, user_name, opcode, task,
-                   opcode_name, task_name, message, xml, {sortExpression} AS sort_value
+            read.Command, effectiveSort, sortExpression, cursor);
+        read.Command.CommandText = $"""
+            SELECT {RecordColumns}, {sortExpression} AS sort_value
             FROM events
-            WHERE {where}{cursorCondition}
-            ORDER BY {sortExpression} {direction}, id
+            WHERE {read.Where}{cursorCondition}
+            ORDER BY {OrderBy(effectiveSort, sortExpression)}
             LIMIT $limit
             """;
-        command.Parameters.AddWithValue("$limit", limit);
+        read.Command.Parameters.AddWithValue("$limit", limit);
 
         var records = new List<EventRecord>(limit);
-        EventPageCursor? nextCursor = cursor;
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
+        var nextCursor = cursor;
+        foreach (var (record, rowCursor) in read.Rows(reader => (
+                     ReadRecord(reader),
+                     new EventPageCursor(
+                         reader.GetInt64(0),
+                         reader.IsDBNull(SortValueOrdinal) ? null : reader.GetValue(SortValueOrdinal)))))
         {
-            while (TranslateCancellation(reader.Read, cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                nextCursor = new EventPageCursor(
-                    reader.GetInt64(0),
-                    reader.IsDBNull(18) ? null : reader.GetValue(18));
-                records.Add(ReadRecord(reader));
-            }
+            records.Add(record);
+            nextCursor = rowCursor;
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        read.Complete();
         return (records, nextCursor);
     }
 
@@ -525,36 +440,17 @@ public sealed class EventCache : IDisposable
         EventSort? sort = null,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureReadable(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
+        using var read = BeginRead(load, query, cancellationToken);
         var effectiveSort = sort ?? new EventSort();
-        var sortExpression = GetSortExpression(effectiveSort.Field);
-        var direction = effectiveSort.Descending ? "DESC" : "ASC";
-        command.CommandText = $"""
-            SELECT id, record_id, time_created, event_id, qualifiers, level, level_name,
-                   provider, provider_guid, log_name, machine, user_name, opcode, task,
-                   opcode_name, task_name, message, xml
+        read.Command.CommandText = $"""
+            SELECT {RecordColumns}
             FROM events
-            WHERE {where}
-            ORDER BY {sortExpression} {direction}, id
+            WHERE {read.Where}
+            ORDER BY {OrderBy(effectiveSort, GetSortExpression(effectiveSort.Field))}
             """;
-
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
-        {
-            while (TranslateCancellation(reader.Read, cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                yield return ReadRecord(reader);
-            }
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
+        foreach (var record in read.Rows(ReadRecord))
+            yield return record;
+        read.Complete();
     }
 
     public IReadOnlyList<(int EventId, int Count)> CountEventIds(
@@ -562,34 +458,118 @@ public sealed class EventCache : IDisposable
         EventQuerySpec? query = null,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var connection = OpenReadConnection();
-        using var transaction = connection.BeginTransaction(deferred: true);
-        EnsureReadable(connection, load, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        var where = EventCacheQuery.BuildWhere(command, load, query);
-        command.CommandText = $"""
+        using var read = BeginRead(load, query, cancellationToken);
+        read.Command.CommandText = $"""
             SELECT event_id, COUNT(*) AS quantity
             FROM events
-            WHERE {where}
+            WHERE {read.Where}
             GROUP BY event_id
             ORDER BY quantity DESC, event_id
             """;
+        var result = read.Rows(reader => (reader.GetInt32(0), reader.GetInt32(1))).ToList();
+        read.Complete();
+        return result;
+    }
 
-        var result = new List<(int EventId, int Count)>();
-        using (var queryCancellation = new QueryCancellation(connection, cancellationToken))
-        using (var reader = TranslateCancellation(command.ExecuteReader, cancellationToken))
+    private const int HoursPerDay = 24;
+
+    // Colunas de um registro, na ordem que ReadRecord le; sort_value, quando existe, vem depois.
+    private const string RecordColumns = """
+        id, record_id, time_created, event_id, qualifiers, level, level_name,
+                   provider, provider_guid, log_name, machine, user_name, opcode, task,
+                   opcode_name, task_name, message, xml
+        """;
+    private const int SortValueOrdinal = 18;
+
+    private static string OrderBy(EventSort sort, string sortExpression) =>
+        $"{sortExpression} {(sort.Descending ? "DESC" : "ASC")}, id";
+
+    private LoadRead BeginRead(
+        CacheLoad load,
+        EventQuerySpec? query,
+        CancellationToken cancellationToken,
+        bool requireCompleted = false)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var connection = OpenReadConnection();
+        SqliteTransaction? transaction = null;
+        try
         {
-            while (TranslateCancellation(reader.Read, cancellationToken))
+            transaction = connection.BeginTransaction(deferred: true);
+            if (requireCompleted)
+                EnsureCompleted(connection, load, transaction);
+            else
+                EnsureReadable(connection, load, transaction);
+            return new LoadRead(connection, transaction, load, query, cancellationToken);
+        }
+        catch
+        {
+            transaction?.Dispose();
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Uma leitura sobre uma carga: conexao propria, transacao (o mesmo snapshot WAL do comeco ao
+    /// fim), carga ja conferida e comando com o WHERE da carga e do filtro.
+    /// </summary>
+    private sealed class LoadRead : IDisposable
+    {
+        private readonly SqliteConnection _connection;
+        private readonly SqliteTransaction _transaction;
+        private readonly CancellationToken _cancellationToken;
+
+        public LoadRead(
+            SqliteConnection connection,
+            SqliteTransaction transaction,
+            CacheLoad load,
+            EventQuerySpec? query,
+            CancellationToken cancellationToken)
+        {
+            _connection = connection;
+            _transaction = transaction;
+            _cancellationToken = cancellationToken;
+            Command = connection.CreateCommand();
+            Command.Transaction = transaction;
+            Where = EventCacheQuery.BuildWhere(Command, load, query);
+        }
+
+        public SqliteCommand Command { get; }
+
+        public string Where { get; }
+
+        public int Scalar()
+        {
+            using var queryCancellation = new QueryCancellation(_connection, _cancellationToken);
+            return Convert.ToInt32(
+                TranslateCancellation(Command.ExecuteScalar, _cancellationToken),
+                CultureInfo.InvariantCulture);
+        }
+
+        public IEnumerable<T> Rows<T>(Func<SqliteDataReader, T> map)
+        {
+            using var queryCancellation = new QueryCancellation(_connection, _cancellationToken);
+            using var reader = TranslateCancellation(Command.ExecuteReader, _cancellationToken);
+            while (TranslateCancellation(reader.Read, _cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                result.Add((reader.GetInt32(0), reader.GetInt32(1)));
+                _cancellationToken.ThrowIfCancellationRequested();
+                yield return map(reader);
             }
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        transaction.Commit();
-        return result;
+
+        public void Complete()
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            _transaction.Commit();
+        }
+
+        public void Dispose()
+        {
+            Command.Dispose();
+            _transaction.Dispose();
+            _connection.Dispose();
+        }
     }
 
     public void Dispose()
@@ -923,15 +903,139 @@ public sealed class EventCache : IDisposable
             throw new InvalidOperationException("A carga de cache ainda nao foi concluida.");
     }
 
+    /// <summary>
+    /// Apaga todas as cargas concluidas, menos <paramref name="keep"/> (a que esta na tela), e
+    /// devolve o espaco ao sistema. Cargas em andamento, desta janela ou de outra, ficam.
+    /// </summary>
+    /// <remarks>
+    /// Apagar centenas de MB leva segundos. O trabalho anda em passos, com o lock do cache solto
+    /// entre eles: quem abre um log durante a limpeza espera um passo, nao a limpeza inteira.
+    /// </remarks>
+    /// <returns>Quantas cargas sairam do cache.</returns>
+    public int ClearCompletedLoads(CacheLoad? keep)
+    {
+        int removed;
+        lock (_sync)
+        {
+            var before = CountCompletedLoads();
+            RemoveLoadsBeyondRetention(keep, retained: 0);
+            removed = before - CountCompletedLoads();
+        }
+
+        while (ClearStep(() => DeleteOrphanEvents(ClearEventsPerStep) > 0))
+        {
+        }
+
+        // O total de passos sai das paginas livres contadas antes do primeiro: o laco tem fim
+        // mesmo se outro processo mexer nessa lista entre um passo e outro.
+        for (var steps = CountReleaseSteps();
+             steps > 0 && ClearStep(() => ReleaseFreePages(ClearPagesPerStep));
+             steps--)
+        {
+        }
+        return removed;
+    }
+
+    /// <summary>
+    /// Passos de <see cref="ReleaseFreePages"/> que bastam para as paginas livres de agora.
+    /// </summary>
+    private int CountReleaseSteps()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+                return 0;
+
+            using var command = _connection.CreateCommand();
+            return CountFreePages(command) / ClearPagesPerStep + StepsBeyondFullOnes;
+        }
+    }
+
+    /// <summary>Falso tambem quando o cache foi fechado no meio da limpeza.</summary>
+    private bool ClearStep(Func<bool> step)
+    {
+        lock (_sync)
+        {
+            return !_disposed && step();
+        }
+    }
+
+    private int CountCompletedLoads()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM loads";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    // Paginas livres devolvidas ao sistema por limpeza de rotina.
+    private const int VacuumPagesPerCleanup = 256;
+
+    // Tamanho de cada passo de ClearCompletedLoads; o lock do cache fica preso um passo por vez.
+    private const int ClearEventsPerStep = 2_000;
+    private const int ClearPagesPerStep = 2_048;
+    private const int AllOrphanEvents = -1;
+
+    // Alem dos passos cheios: o do resto que nao enche um passo e o final, que so faz o checkpoint.
+    private const int StepsBeyondFullOnes = 2;
+
     private void CleanupCompletedLoads(CacheLoad? currentLoad = null)
     {
-        using (var transaction = _connection.BeginTransaction())
-        {
-            RemoveExpiredActiveLoads(transaction);
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                DELETE FROM events
+        RemoveLoadsBeyondRetention(currentLoad, RetainedLoads);
+        DeleteOrphanEvents(AllOrphanEvents);
+        ReleaseFreePages(VacuumPagesPerCleanup);
+    }
+
+    /// <summary>Tira de loads as cargas alem da retencao; os eventos delas ficam orfaos.</summary>
+    private void RemoveLoadsBeyondRetention(CacheLoad? currentLoad, int retained)
+    {
+        using var transaction = _connection.BeginTransaction();
+        RemoveExpiredActiveLoads(transaction);
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM loads
+            WHERE (load_key, generation) IN (
+                SELECT load_key, generation
+                FROM (
+                    SELECT load_key, generation,
+                           ROW_NUMBER() OVER (
+                               ORDER BY completed_order DESC, load_key, generation
+                           ) AS retention_position
+                    FROM loads
+                )
+                WHERE retention_position > $retained
+                  AND NOT (
+                      $protectCurrent=1
+                      AND load_key=$currentLoadKey
+                      AND generation=$currentGeneration
+                  )
+            );
+            """;
+        command.Parameters.AddWithValue("$retained", retained);
+        command.Parameters.AddWithValue(
+            "$protectCurrent", currentLoad is null ? 0 : 1);
+        command.Parameters.AddWithValue(
+            "$currentLoadKey", currentLoad?.LoadKey ?? string.Empty);
+        command.Parameters.AddWithValue(
+            "$currentGeneration", currentLoad?.Generation ?? string.Empty);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Apaga ate <paramref name="limit"/> eventos sem carga concluida nem em andamento
+    /// (<see cref="AllOrphanEvents"/> apaga todos). A abertura do cache repete essa limpeza, entao
+    /// um passo interrompido nao deixa lixo para sempre.
+    /// </summary>
+    /// <returns>Quantos eventos sairam.</returns>
+    private int DeleteOrphanEvents(int limit)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = """
+            DELETE FROM events
+            WHERE id IN (
+                SELECT id
+                FROM events
                 WHERE NOT EXISTS (
                       SELECT 1
                       FROM loads
@@ -943,61 +1047,36 @@ public sealed class EventCache : IDisposable
                       FROM active_loads
                       WHERE active_loads.load_key=events.load_key
                         AND active_loads.generation=events.generation
-                  );
-
-                DELETE FROM events
-                WHERE (load_key, generation) IN (
-                    SELECT load_key, generation
-                    FROM (
-                        SELECT load_key, generation,
-                               ROW_NUMBER() OVER (
-                                   ORDER BY completed_order DESC, load_key, generation
-                               ) AS retention_position
-                        FROM loads
-                    )
-                    WHERE retention_position > $retained
-                      AND NOT (
-                          $protectCurrent=1
-                          AND load_key=$currentLoadKey
-                          AND generation=$currentGeneration
-                      )
-                );
-
-                DELETE FROM loads
-                WHERE (load_key, generation) IN (
-                    SELECT load_key, generation
-                    FROM (
-                        SELECT load_key, generation,
-                               ROW_NUMBER() OVER (
-                                   ORDER BY completed_order DESC, load_key, generation
-                               ) AS retention_position
-                        FROM loads
-                    )
-                    WHERE retention_position > $retained
-                      AND NOT (
-                          $protectCurrent=1
-                          AND load_key=$currentLoadKey
-                          AND generation=$currentGeneration
-                      )
-                );
-                """;
-            command.Parameters.AddWithValue("$retained", RetainedLoads);
-            command.Parameters.AddWithValue(
-                "$protectCurrent", currentLoad is null ? 0 : 1);
-            command.Parameters.AddWithValue(
-                "$currentLoadKey", currentLoad?.LoadKey ?? string.Empty);
-            command.Parameters.AddWithValue(
-                "$currentGeneration", currentLoad?.Generation ?? string.Empty);
-            command.ExecuteNonQuery();
-            transaction.Commit();
-        }
-
-        using var maintenance = _connection.CreateCommand();
-        maintenance.CommandText = """
-            PRAGMA wal_checkpoint(TRUNCATE);
-            PRAGMA incremental_vacuum(256);
+                  )
+                LIMIT $limit
+            );
             """;
-        maintenance.ExecuteNonQuery();
+        command.Parameters.AddWithValue("$limit", limit);
+        return command.ExecuteNonQuery();
+    }
+
+    /// <summary>Devolve ao sistema ate <paramref name="pages"/> paginas livres do arquivo.</summary>
+    /// <returns>
+    /// Verdadeiro se a chamada diminuiu as paginas livres. Falso quando nao sobra nenhuma e tambem
+    /// quando o arquivo nao ficou em auto_vacuum incremental (<see cref="EnsureIncrementalVacuum"/>
+    /// tolera essa falha): ali o vacuum nao devolve nada, e repetir a chamada nao terminaria.
+    /// </returns>
+    private bool ReleaseFreePages(int pages)
+    {
+        using var command = _connection.CreateCommand();
+        var before = CountFreePages(command);
+        command.CommandText = $"""
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA incremental_vacuum({pages});
+            """;
+        command.ExecuteNonQuery();
+        return CountFreePages(command) < before;
+    }
+
+    private static int CountFreePages(SqliteCommand command)
+    {
+        command.CommandText = "PRAGMA freelist_count";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     private void EnsureIncrementalVacuum()

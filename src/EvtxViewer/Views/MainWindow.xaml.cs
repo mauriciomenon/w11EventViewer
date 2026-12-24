@@ -13,12 +13,10 @@ public partial class MainWindow : Window
     private bool _shutdownStarted;
     private bool _shutdownComplete;
 
-    public MainWindow() : this(null) { }
-
     public MainWindow(string? initialEvtxPath)
     {
         InitializeComponent();
-        _vm = new MainViewModel();
+        _vm = new MainViewModel(new EventDialogs(), restoreLastLoad: !MainViewModel.IsEvtxFile(initialEvtxPath));
         DataContext = _vm;
 
         // CommandBinding global na janela: ApplicationCommands.Copy copia o texto
@@ -206,9 +204,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            var exe = System.IO.Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-            if (!System.IO.File.Exists(exe))
-                exe = Environment.ProcessPath!;
+            var exe = AppIdentity.FindExecutable()
+                ?? throw new System.IO.FileNotFoundException("Executavel do aplicativo nao encontrado.");
             var psi = new System.Diagnostics.ProcessStartInfo(exe) { Verb = "runas", UseShellExecute = true };
             System.Diagnostics.Process.Start(psi);
             Close();

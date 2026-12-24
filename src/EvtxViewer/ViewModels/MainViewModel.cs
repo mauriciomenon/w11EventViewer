@@ -24,16 +24,15 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     /// </summary>
     public event Action<string>? AdminElevationRequested;
 
-    private readonly EvtxReader _reader = new();
+    private readonly EvtxReader _reader;
     private readonly EventCache _cache;
     private readonly EventExportCoordinator _exportCoordinator;
-    private readonly EventDialogService _dialogs = new();
+    private readonly IEventDialogs _dialogs;
     private readonly EventLoadService _loadService;
     private readonly EventQueryService _queryService;
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _queryCts;
     private Task _activeLoadTask = Task.CompletedTask;
-    private Task _activeQueryTask = Task.CompletedTask;
     private Task _channelsLoadTask = Task.CompletedTask;
     private readonly object _tasksSync = new();
     private readonly object _operationSync = new();
@@ -43,6 +42,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private long _loadGeneration;
     private long _queryGeneration;
     private bool _queryInProgress;
+    /// <summary>Fim da ultima consulta da carga atual (Stopwatch); null antes da primeira.</summary>
+    private long? _lastQueryEnd;
     private bool _disposed;
     /// <summary>Descreve a ultima carga para permitir "Atualizar".</summary>
     private LoadRequest? _lastLoad;
@@ -56,6 +57,15 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private EventSort _sort = new();
     /// <summary>Tamanho do incremento/pagina (~3 telas de 100 linhas cada).</summary>
     private const int PageSize = 300;
+    private const int MaxLogMessages = 500;
+    private const string ClearCacheTitle = "Limpar cache";
+    private const string ClearCacheQuestion =
+        "Apagar do cache todos os logs ja carregados, menos o que esta na tela?\n\n" +
+        "Eles voltam a ser lidos da origem quando forem abertos de novo. " +
+        "Outra janela do aplicativo aberta em um desses logs precisa recarregar.";
+    private const string UnknownHostDisplay = "Host: nao informado";
+    /// <summary>Espera entre o fim de uma consulta sem resultado e a proxima, enquanto a carga cresce.</summary>
+    internal static readonly TimeSpan LoadingQueryInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Total de eventos carregados no cache para a carga atual.</summary>
     public int BufferedCount => _bufferedCount;
@@ -65,7 +75,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     private EventRecord? _selectedEvent;
     private string _statusText = "Pronto. Abra um arquivo .evtx ou selecione um log do Windows.";
     private string _activeSourceDisplay = "Fonte: nao selecionada";
-    private string _activeHostDisplay = "Host: nao informado";
+    private string _activeHostDisplay = UnknownHostDisplay;
     private string _filterDescription = "sem filtro";
     private bool _isLoading;
     private int _progress;
@@ -108,7 +118,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                 OnPropertyChanged(nameof(WindowTitle));
         }
     }
-    public string WindowTitle => $"smin_event_viewer - {ActiveSourceDisplay.Replace("Fonte: ", string.Empty, StringComparison.Ordinal)} - {ActiveHostDisplay.Replace("Host: ", string.Empty, StringComparison.Ordinal)}";
+    public string WindowTitle => $"{AppIdentity.Name} - {ActiveSourceDisplay.Replace("Fonte: ", string.Empty, StringComparison.Ordinal)} - {ActiveHostDisplay.Replace("Host: ", string.Empty, StringComparison.Ordinal)}";
     public string FilterDescription { get => _filterDescription; set => Set(ref _filterDescription, value); }
     public bool IsLoading { get => _isLoading; set => Set(ref _isLoading, value); }
     public int Progress { get => _progress; set => Set(ref _progress, value); }
@@ -141,12 +151,20 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
     public ICommand ExportIdsCommand { get; }
     public ICommand CancelLoadCommand { get; }
     public ICommand ShowAboutCommand { get; }
+    public ICommand ClearCacheCommand { get; }
     public ICommand ClearLogCommand { get; }
     public ICommand OpenDocumentationCommand { get; }
 
-    public MainViewModel()
+    public MainViewModel(IEventDialogs dialogs, bool restoreLastLoad)
+        : this(new EventCache(EventCacheLocation.GetDefaultPath()), dialogs, restoreLastLoad)
     {
-        _cache = new EventCache(EventCacheLocation.GetDefaultPath());
+    }
+
+    internal MainViewModel(EventCache cache, IEventDialogs dialogs, bool restoreLastLoad)
+    {
+        _cache = cache;
+        _dialogs = dialogs;
+        _reader = new EvtxReader(Log);
         _exportCoordinator = new EventExportCoordinator(
             new CachedEventExporter(_cache),
             new AnalysisSummaryExporter(),
@@ -165,8 +183,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         AppVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                      ?? asm.GetName().Version?.ToString() ?? "0.0.0";
         // AppContext.BaseDirectory funciona em single-file (Assembly.Location e vazio la).
-        var exePath = System.IO.Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-        var probe = File.Exists(exePath) ? exePath : AppContext.BaseDirectory;
+        var probe = File.Exists(AppIdentity.AppHostPath)
+            ? AppIdentity.AppHostPath
+            : AppContext.BaseDirectory;
         BuildDate = File.GetLastWriteTimeUtc(probe).ToString("yyyy-MM-dd");
 
         OpenCommand = new RelayCommand(_ => OpenFile());
@@ -186,6 +205,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             _ => CancelCurrentOperation(),
             _ => IsLoading || _exportCoordinator.IsRunning);
         ShowAboutCommand = new RelayCommand(_ => ShowAbout());
+        ClearCacheCommand = new RelayCommand(_ => ClearCache(), _ => !IsLoading);
         ClearLogCommand = new RelayCommand(_ => LogMessages.Clear());
         OpenDocumentationCommand = new RelayCommand(
             _ => OpenMicrosoftDocumentation(),
@@ -196,7 +216,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         // elimina o caminho faulted do expandir do no).
         LoadAppServiceLogs();
         // Restaura o ultimo log. Quando nao ha estado salvo, abre System uma unica vez.
-        if (!RestoreLastLog())
+        // Com arquivo inicial a janela nao restaura: a carga seria cancelada em seguida e
+        // descartaria no cache a carga ativa que outra janela tem do mesmo log.
+        if (restoreLastLoad && !RestoreLastLog())
             LoadLocalMachine();
     }
 
@@ -237,7 +259,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                 return;
             var stamp = DateTime.Now.ToString("HH:mm:ss");
             LogMessages.Insert(0, $"[{stamp}] {msg}");
-            if (LogMessages.Count > 500) LogMessages.RemoveAt(LogMessages.Count - 1);
+            if (LogMessages.Count > MaxLogMessages) LogMessages.RemoveAt(LogMessages.Count - 1);
         });
     }
 
@@ -321,7 +343,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         "application-service:" + channel.ToUpperInvariant();
 
     // ---- Carga de eventos (thread-safe via Dispatcher) ----
-    private void StartLoad(
+    internal void StartLoad(
         Func<CancellationToken, IEnumerable<EventRecord>> producer,
         string label,
         LoadRequest request,
@@ -348,6 +370,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         var generation = ++_loadGeneration;
         ++_queryGeneration;
+        _lastQueryEnd = null;
         _lastLoad = request;
         _currentCacheLoad = null;
         _currentLoadComplete = false;
@@ -362,31 +385,37 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         CommandManager.InvalidateRequerySuggested();
 
         var loadKey = request.CacheKey;
-        var sourceVersion = GetSourceVersion(request);
-        _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
-
-        // Arquivos sao imutaveis para uma versao de tamanho/data. Canais ao vivo sempre recarregam.
-        if (request.Kind == LoadKind.File && !forceReload)
+        string sourceVersion;
+        CacheLoad? cachedLoad = null;
+        try
         {
-            var cachedLoad = _cache.TryGetCompletedLoad(loadKey, sourceVersion);
-            if (cachedLoad is not null)
-            {
-                lock (_operationSync)
-                {
-                    if (ReferenceEquals(_loadCts, cts))
-                        _loadCts = null;
-                    cts.Dispose();
-                }
-                _currentCacheLoad = cachedLoad;
-                _currentLoadComplete = true;
-                IsLoading = false;
-                UpdateActiveHost(cachedLoad);
-                Log($"Cache-hit {loadKey}. Sem releitura.");
-                RefreshFilter();
-                RefreshCompletedAnalysis();
-                CommandManager.InvalidateRequerySuggested();
-                return;
-            }
+            sourceVersion = GetSourceVersion(request);
+            _cache.SetMeta("last_load", $"{request.Kind}|{request.Source}");
+
+            // Arquivos sao imutaveis para uma versao de tamanho/data. Canais ao vivo sempre recarregam.
+            if (request.Kind == LoadKind.File && !forceReload)
+                cachedLoad = _cache.TryGetCompletedLoad(loadKey, sourceVersion);
+        }
+        catch (Exception ex)
+        {
+            // Arquivo apagado ou cache ocupado: a carga termina aqui, sem deixar a tela em "Carregando".
+            HandleLoadFailure(ex, label, generation, cts);
+            ReleaseLoad(cts);
+            return;
+        }
+
+        if (cachedLoad is not null)
+        {
+            ReleaseLoad(cts);
+            _currentCacheLoad = cachedLoad;
+            _currentLoadComplete = true;
+            IsLoading = false;
+            UpdateActiveHost(cachedLoad);
+            Log($"Cache-hit {loadKey}. Sem releitura.");
+            RefreshFilter();
+            RefreshCompletedAnalysis();
+            CommandManager.InvalidateRequerySuggested();
+            return;
         }
 
         Log($"Iniciando carga: {label}");
@@ -438,16 +467,12 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            lock (_operationSync)
-                _queryCts?.Cancel();
+            CancelQueryOf(cts);
             await InvokeOnUiAsync(() =>
             {
                 if (!IsCurrentLoad(generation, cts))
                     return;
-                _currentCacheLoad = null;
-                _currentLoadComplete = false;
-                IsLoading = false;
-                ClearLoadedState();
+                ResetUnfinishedLoad();
                 StatusText = "Carga cancelada.";
                 Log("Carga cancelada.");
                 CommandManager.InvalidateRequerySuggested();
@@ -455,19 +480,33 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            lock (_operationSync)
-                _queryCts?.Cancel();
+            CancelQueryOf(cts);
             await InvokeOnUiAsync(() => HandleLoadFailure(ex, label, generation, cts))
                 .ConfigureAwait(false);
         }
         finally
         {
-            lock (_operationSync)
-            {
-                if (ReferenceEquals(_loadCts, cts))
-                    _loadCts = null;
-                cts.Dispose();
-            }
+            ReleaseLoad(cts);
+        }
+    }
+
+    private void ReleaseLoad(CancellationTokenSource loadCts)
+    {
+        lock (_operationSync)
+        {
+            if (ReferenceEquals(_loadCts, loadCts))
+                _loadCts = null;
+            loadCts.Dispose();
+        }
+    }
+
+    /// <summary>Cancela a consulta so se a carga ainda for a atual; a consulta pode ser de outra fonte.</summary>
+    private void CancelQueryOf(CancellationTokenSource loadCts)
+    {
+        lock (_operationSync)
+        {
+            if (ReferenceEquals(_loadCts, loadCts))
+                _queryCts?.Cancel();
         }
     }
 
@@ -484,7 +523,9 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             Progress = count;
             SetBufferedCount(count);
             StatusText = $"Carregando... {count:N0} lidos";
-            if (Events.Count == 0 && !_queryInProgress)
+            if (Events.Count == 0
+                && !_queryInProgress
+                && (_lastQueryEnd is not { } end || Stopwatch.GetElapsedTime(end) >= LoadingQueryInterval))
                 RefreshFilter();
         }).ConfigureAwait(false);
     }
@@ -498,18 +539,11 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         if (!IsCurrentLoad(generation, cts))
             return;
 
-        _currentCacheLoad = null;
-        _currentLoadComplete = false;
-        IsLoading = false;
-        ClearLoadedState();
+        ResetUnfinishedLoad();
         if (ex is EvtxReadException evtxError)
         {
             StatusText = "Indisponivel: " + evtxError.Message;
-            var accessDenied = evtxError.Message.Contains(
-                                   "acesso negado", StringComparison.OrdinalIgnoreCase)
-                               || evtxError.Message.Contains(
-                                   "access denied", StringComparison.OrdinalIgnoreCase);
-            if (accessDenied)
+            if (evtxError.IsAccessDenied)
             {
                 Log("Carga exige administrador: " + label);
                 AdminElevationRequested?.Invoke(label);
@@ -525,6 +559,17 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             Log("ERRO carga: " + ex);
         }
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Estado da tela quando a carga atual e cancelada ou falha.</summary>
+    private void ResetUnfinishedLoad()
+    {
+        _currentCacheLoad = null;
+        _currentLoadComplete = false;
+        IsLoading = false;
+        ClearLoadedState();
+        if (_lastLoad?.IsLocalMachine != true)
+            ActiveHostDisplay = UnknownHostDisplay;
     }
 
     /// <summary>Promove a proxima pagina filtrada do cache para a grid.</summary>
@@ -570,10 +615,8 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
         try
         {
-            var executable = Path.Combine(AppContext.BaseDirectory, "smin_event_viewer.exe");
-            if (!File.Exists(executable))
-                executable = Environment.ProcessPath
-                    ?? throw new FileNotFoundException("Executavel do aplicativo nao encontrado.");
+            var executable = AppIdentity.FindExecutable()
+                ?? throw new FileNotFoundException("Executavel do aplicativo nao encontrado.");
             Process.Start(new ProcessStartInfo(executable, '"' + Path.GetFullPath(path) + '"')
             {
                 UseShellExecute = true
@@ -699,7 +742,7 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
 
         FilterDescription = query.Description();
         _queryInProgress = true;
-        _activeQueryTask = TrackTask(RunQueryAsync(
+        TrackTask(RunQueryAsync(
             load, loadGeneration, queryGeneration, cts,
             query, sort, cursor, reset));
     }
@@ -785,11 +828,18 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
                     {
                         _queryInProgress = false;
                         _queryCts = null;
+                        if (loadGeneration == _loadGeneration)
+                            _lastQueryEnd = Stopwatch.GetTimestamp();
                     }
                 }
             }).ConfigureAwait(false);
+            // No encerramento o bloco acima nao roda: sem isto BeginDispose cancelaria um cts ja descartado.
             lock (_operationSync)
+            {
+                if (ReferenceEquals(_queryCts, cts))
+                    _queryCts = null;
                 cts.Dispose();
+            }
         }
     }
 
@@ -848,21 +898,39 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
             return;
         }
 
+        TrackTask(ReadActiveHostAsync(load));
+    }
+
+    /// <summary>Varre a carga fora da thread da UI; o resultado de uma carga substituida e descartado.</summary>
+    private async Task ReadActiveHostAsync(CacheLoad load)
+    {
+        string display;
+        string? error = null;
         try
         {
-            var hosts = _cache.GetDistinctMachineNames(load);
-            ActiveHostDisplay = hosts.Count switch
+            var hosts = await Task.Run(() => _cache.GetDistinctMachineNames(load)).ConfigureAwait(false);
+            display = hosts.Count switch
             {
-                0 => "Host: nao informado",
+                0 => UnknownHostDisplay,
                 1 => "Host: " + hosts[0],
                 _ => "Hosts no arquivo: " + hosts.Count
             };
         }
         catch (Exception ex)
         {
-            ActiveHostDisplay = "Host: nao informado";
-            Log("ERRO ao identificar host da fonte: " + ex.Message);
+            display = UnknownHostDisplay;
+            error = ex.Message;
         }
+
+        await InvokeOnUiAsync(() =>
+        {
+            if (_disposed || !Equals(load, _currentCacheLoad))
+                return;
+
+            ActiveHostDisplay = display;
+            if (error is not null)
+                Log("ERRO ao identificar host da fonte: " + error);
+        }).ConfigureAwait(false);
     }
 
     private void SetBufferedCount(int value)
@@ -1011,11 +1079,37 @@ public sealed partial class MainViewModel : ViewModelBase, IAsyncDisposable
         }
     }
 
+    private void ClearCache()
+    {
+        if (!_dialogs.Confirm(ClearCacheTitle, ClearCacheQuestion))
+            return;
+
+        Log("Limpando o cache...");
+        TrackTask(ClearCacheAsync(_currentCacheLoad));
+    }
+
+    /// <summary>Apagar centenas de MB leva segundos: roda fora da thread da UI.</summary>
+    private async Task ClearCacheAsync(CacheLoad? keep)
+    {
+        string message;
+        try
+        {
+            var removed = await Task.Run(() => _cache.ClearCompletedLoads(keep)).ConfigureAwait(false);
+            message = $"Cache limpo: {removed} log(s) removido(s).";
+        }
+        catch (Exception ex)
+        {
+            message = "ERRO ao limpar o cache: " + ex.Message;
+        }
+
+        await InvokeOnUiAsync(() => Log(message)).ConfigureAwait(false);
+    }
+
     private void ShowAbout()
     {
-        var msg = $"smin_event_viewer\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
+        var msg = $"{AppIdentity.Name}\nVersao: {AppVersion}   Build: {BuildDate}\nAutor: {Author}\n\n" +
                   "Leitor de arquivos .evtx e logs do Windows.\n" +
-                  "https://gitlab.com/mauricio.menon/smin_event_viewer";
+                  AppIdentity.RepositoryUrl;
         _dialogs.ShowAbout(msg);
     }
 

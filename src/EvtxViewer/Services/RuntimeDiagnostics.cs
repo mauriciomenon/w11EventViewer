@@ -11,9 +11,7 @@ internal static class RuntimeDiagnostics
     {
         try
         {
-            var directory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "smin_event_viewer");
+            var directory = AppIdentity.DataDirectory;
             Directory.CreateDirectory(directory);
             var entry = new StringBuilder()
                 .AppendLine($"[{DateTime.UtcNow:O}] {operation}")

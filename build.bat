@@ -12,7 +12,7 @@ if /I not "%RID%"=="win-x64" if /I not "%RID%"=="win-arm64" (
 )
 
 pushd "%~dp0"
-set "CAPTURE=%TEMP%\smin-event-viewer-%RANDOM%-%RANDOM%.tmp"
+set "CAPTURE=%TEMP%\w11EventViewer-%RANDOM%-%RANDOM%.tmp"
 set "VERSION="
 dotnet msbuild src\EvtxViewer\EvtxViewer.csproj -nologo -getProperty:Version > "%CAPTURE%"
 if errorlevel 1 goto :fail
@@ -26,15 +26,15 @@ if not defined VERSION (
 set "BUILD_LABEL=%VERSION%"
 for /f "delims=" %%S in ('git status --porcelain --untracked-files^=normal') do set "BUILD_LABEL=%VERSION%-local"
 set "OUT=dist\%RID%"
-set "VERSIONED=dist\smin_event_viewer-v%BUILD_LABEL%-%RID%.exe"
+set "VERSIONED=dist\w11EventViewer-v%BUILD_LABEL%-%RID%.exe"
 
-echo === Build smin_event_viewer v%BUILD_LABEL% (%RID%) ===
+echo === Build w11EventViewer v%BUILD_LABEL% (%RID%) ===
 
 REM Limpa saida anterior
 if exist "%OUT%" rmdir /s /q "%OUT%"
 for %%F in (
-    "dist\smin_event_viewer-v%VERSION%-%RID%.exe"
-    "dist\smin_event_viewer-v%VERSION%-local-%RID%.exe"
+    "dist\w11EventViewer-v%VERSION%-%RID%.exe"
+    "dist\w11EventViewer-v%VERSION%-local-%RID%.exe"
 ) do if exist "%%~F" del "%%~F"
 
 REM Publica single-file self-contained
@@ -50,7 +50,7 @@ if errorlevel 1 (
 )
 
 REM Cria copia versionada
-copy "%OUT%\smin_event_viewer.exe" "%VERSIONED%" >nul
+copy "%OUT%\w11EventViewer.exe" "%VERSIONED%" >nul
 if errorlevel 1 goto :fail
 if not exist "%VERSIONED%" goto :fail
 for %%F in ("%VERSIONED%") do if %%~zF LEQ 0 goto :fail
@@ -67,7 +67,7 @@ if errorlevel 1 goto :fail
 echo.
 echo === BUILD OK ===
 echo Executavel versionado: %VERSIONED%
-dir "%VERSIONED%" | findstr "smin_event_viewer"
+dir "%VERSIONED%" | findstr "w11EventViewer"
 set "EXIT_CODE=0"
 goto :finish
 

@@ -4,6 +4,11 @@ namespace EvtxViewer.Core;
 
 internal static class AnalysisProfileCatalog
 {
+    public const string AntivirusFamilyId = "antivirus";
+    public const string FirewallFamilyId = "firewall";
+    public const string GeneralCategoryId = "general";
+    public const string GeneralCategoryName = "Eventos gerais";
+
     private static readonly IReadOnlyList<string> NoText = Array.Empty<string>();
     private static readonly IReadOnlyList<string> LicenseTerms = Text("license", "licenca", "activation", "ativacao");
     private static readonly IReadOnlyList<string> DefinitionTerms = Text("definition", "definitions", "signature", "assinatura", "vaccine", "vaccines", "vacina", "vacinas");
@@ -25,8 +30,8 @@ internal static class AnalysisProfileCatalog
         new("windows-update", "Filtros de Windows Update", 60, true),
         new("application", "Filtros de Aplicativo", 70, true),
         new("software", "Filtros de Software e Instalacao", 80, true),
-        new("antivirus", "Filtros Windows Defender e Antivirus", 90, true),
-        new("firewall", "Filtros de Firewall Windows", 100, true),
+        new(AntivirusFamilyId, "Filtros Windows Defender e Antivirus", 90, true),
+        new(FirewallFamilyId, "Filtros de Firewall Windows", 100, true),
         new("gpo", "Filtros de Politicas de Grupo", 110, true),
         new("performance", "Filtros de Desempenho e Recursos", 120, true),
         new("services", "Filtros de Servicos e Drivers", 130, true),
@@ -216,7 +221,7 @@ internal static class AnalysisProfileCatalog
 
     private static void AddTextualRule(List<AnalysisEventRule> rules, AnalysisProductProfile product, string categoryId, string categoryName, IReadOnlyList<string> terms) =>
         rules.Add(new AnalysisEventRule(
-            $"{product.Id}-{categoryId}", "antivirus", categoryId, categoryName,
+            $"{product.Id}-{categoryId}", AntivirusFamilyId, categoryId, categoryName,
             $"{product.DisplayName}: {categoryName}", product.Id, string.Empty,
             product.NameAliases, Ids(), terms, AnalysisConfidence.Textual, false,
             $"Evento textual de {product.DisplayName}: {categoryName}."));
@@ -231,11 +236,6 @@ internal static class AnalysisProfileCatalog
         int[] eventIds, string description) =>
         new(id, familyId, categoryId, categoryName, displayName, null, channelName,
             Text(provider), Ids(eventIds), NoText, AnalysisConfidence.Exact, true, description);
-
-    private static AnalysisEventRule Uncatalogued(string id, string familyId, string categoryId,
-        string categoryName, string displayName, string channelName, int[] eventIds, string description) =>
-        new(id, familyId, categoryId, categoryName, displayName, null, channelName, NoText,
-            Ids(eventIds), NoText, AnalysisConfidence.Uncatalogued, true, description);
 
     private static AnalysisEventRule ProductUncatalogued(string id, string familyId, string categoryId,
         string categoryName, string displayName, string productId, string channelName, string provider,

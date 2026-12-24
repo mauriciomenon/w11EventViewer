@@ -28,7 +28,7 @@ internal sealed record AnalysisExportSnapshot(
         ArgumentNullException.ThrowIfNull(result);
         return new AnalysisExportSnapshot(
             DateTimeOffset.UtcNow,
-            scope == AnalysisScope.FullLoad ? "Carga completa" : "Filtro atual",
+            scope.Describe(),
             query.ManualFilter.Description(),
             query.AnalysisLabel,
             result.TotalCount,
@@ -61,7 +61,8 @@ internal sealed class AnalysisSummaryExporter
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
-        var temporary = GetTemporaryPath(destination);
+        var output = new TemporaryExportFile(destination);
+        var temporary = output.Path;
         try
         {
             using (var archive = ZipFile.Open(temporary, ZipArchiveMode.Create))
@@ -74,12 +75,12 @@ internal sealed class AnalysisSummaryExporter
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            ReplaceAtomically(temporary, destination);
+            output.Publish();
             return snapshot.ScopedCount;
         }
         finally
         {
-            TryDeleteTemporaryFile(temporary);
+            output.Dispose();
         }
     }
 
@@ -139,31 +140,4 @@ internal sealed class AnalysisSummaryExporter
 
     private static void WriteRow(TextWriter writer, IEnumerable<string> values) =>
         writer.WriteLine(string.Join(",", values.Select(ExportService.EscapeCsvField)));
-
-    private static void ReplaceAtomically(string temporary, string destination)
-    {
-        if (File.Exists(destination))
-        {
-            File.Replace(temporary, destination, destinationBackupFileName: null);
-            return;
-        }
-        File.Move(temporary, destination);
-    }
-
-    private static string GetTemporaryPath(string destination) =>
-        destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
-    private static void TryDeleteTemporaryFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.WriteLine(
-                "Falha ao remover temporario da analise: " + ex.Message);
-        }
-    }
 }

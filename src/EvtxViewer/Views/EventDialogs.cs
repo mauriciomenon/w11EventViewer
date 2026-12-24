@@ -1,9 +1,10 @@
 using System.Windows;
+using EvtxViewer.ViewModels;
 using Microsoft.Win32;
 
-namespace EvtxViewer.Services;
+namespace EvtxViewer.Views;
 
-internal sealed class EventDialogService
+internal sealed class EventDialogs : IEventDialogs
 {
     public string? SelectEvtxFile()
     {
@@ -57,4 +58,9 @@ internal sealed class EventDialogService
 
     public void ShowAbout(string message) =>
         MessageBox.Show(message, "Sobre", MessageBoxButton.OK, MessageBoxImage.Information);
+
+    public bool Confirm(string title, string question) =>
+        MessageBox.Show(
+            question, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+        == MessageBoxResult.Yes;
 }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using EvtxViewer.Models;
 using EvtxViewer.Storage;
 
@@ -9,6 +10,9 @@ internal sealed class EventLoadService(
     Action<string> log)
 {
     private const int BatchSize = 1000;
+
+    // Lotes lidos e ainda nao gravados; limita a memoria quando a gravacao e mais lenta.
+    private const int PendingBatches = 4;
 
     public Task<EventLoadResult> LoadAsync(
         Func<CancellationToken, IEnumerable<EventRecord>> producer,
@@ -55,23 +59,38 @@ internal sealed class EventLoadService(
             load = cache.BeginLoad(loadKey, sourceVersion);
             await loadStarted(load).ConfigureAwait(false);
 
-            var count = 0;
-            var batch = new List<EventRecord>(BatchSize);
-            foreach (var record in producer(cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                batch.Add(record);
-                count++;
-                if (batch.Count < BatchSize)
-                    continue;
+            // Leitura e gravacao andam juntas: o leitor enche o canal enquanto este metodo grava.
+            var batches = Channel.CreateBounded<List<EventRecord>>(
+                new BoundedChannelOptions(PendingBatches) { SingleReader = true, SingleWriter = true });
+            using var readerCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var readerToken = readerCancellation.Token;
+            var reading = Task.Factory.StartNew(
+                () => ReadBatches(producer, batches.Writer, readerToken),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
-                cache.InsertBatch(load, batch, cancellationToken);
-                batch.Clear();
-                await progressChanged(count).ConfigureAwait(false);
+            var count = 0;
+            try
+            {
+                await foreach (var batch in batches.Reader.ReadAllAsync(cancellationToken)
+                                   .ConfigureAwait(false))
+                {
+                    cache.InsertBatch(load, batch, cancellationToken);
+                    count += batch.Count;
+                    if (batch.Count == BatchSize)
+                        await progressChanged(count).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                // O leitor fecha os handles nativos: a carga so termina, ou e descartada, depois
+                // que ele parar.
+                readerCancellation.Cancel();
+                await reading.ConfigureAwait(false);
             }
 
-            if (batch.Count > 0)
-                cache.InsertBatch(load, batch, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             cache.CompleteLoad(load);
             return new EventLoadResult(load, count);
@@ -81,6 +100,52 @@ internal sealed class EventLoadService(
             if (load is not null)
                 AbortIncompleteLoad(load);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Roda numa thread propria e nunca lanca: a falha da leitura fecha o canal com a excecao,
+    /// que chega a quem grava depois dos lotes ja lidos.
+    /// </summary>
+    private static void ReadBatches(
+        Func<CancellationToken, IEnumerable<EventRecord>> producer,
+        ChannelWriter<List<EventRecord>> writer,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var batch = new List<EventRecord>(BatchSize);
+            foreach (var record in producer(cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                batch.Add(record);
+                if (batch.Count < BatchSize)
+                    continue;
+
+                WriteBatch(writer, batch, cancellationToken);
+                batch = new List<EventRecord>(BatchSize);
+            }
+
+            if (batch.Count > 0)
+                WriteBatch(writer, batch, cancellationToken);
+            writer.Complete();
+        }
+        catch (Exception ex)
+        {
+            writer.Complete(ex);
+        }
+    }
+
+    /// <summary>Espera vaga no canal: o leitor nao acumula mais que PendingBatches lotes.</summary>
+    private static void WriteBatch(
+        ChannelWriter<List<EventRecord>> writer,
+        List<EventRecord> batch,
+        CancellationToken cancellationToken)
+    {
+        while (!writer.TryWrite(batch))
+        {
+            if (!writer.WaitToWriteAsync(cancellationToken).AsTask().GetAwaiter().GetResult())
+                throw new OperationCanceledException(cancellationToken);
         }
     }
 

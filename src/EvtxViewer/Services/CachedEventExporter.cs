@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Text;
 using EvtxViewer.Core;
@@ -47,7 +46,8 @@ internal sealed class CachedEventExporter(EventCache cache)
         string destination,
         CancellationToken cancellationToken)
     {
-        var temporary = GetTemporaryPath(destination);
+        var output = new TemporaryExportFile(destination);
+        var temporary = output.Path;
         try
         {
             var total = cache.Count(
@@ -77,12 +77,12 @@ internal sealed class CachedEventExporter(EventCache cache)
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: true);
+            output.Publish();
             return total;
         }
         finally
         {
-            TryDeleteTemporaryFile(temporary);
+            output.Dispose();
         }
     }
 
@@ -92,7 +92,8 @@ internal sealed class CachedEventExporter(EventCache cache)
         string destination,
         CancellationToken cancellationToken)
     {
-        var temporary = GetTemporaryPath(destination);
+        var output = new TemporaryExportFile(destination);
+        var temporary = output.Path;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -114,12 +115,12 @@ internal sealed class CachedEventExporter(EventCache cache)
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: true);
+            output.Publish();
             return counts.Count;
         }
         finally
         {
-            TryDeleteTemporaryFile(temporary);
+            output.Dispose();
         }
     }
 
@@ -142,22 +143,5 @@ internal sealed class CachedEventExporter(EventCache cache)
                 : "<Event>" + body + "</Event>");
         }
         writer.Write("</Events>");
-    }
-
-    private static string GetTemporaryPath(string destination) =>
-        destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
-    private static void TryDeleteTemporaryFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine(
-                "Falha ao remover arquivo temporario: " + ex.Message);
-        }
     }
 }

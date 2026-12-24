@@ -27,10 +27,6 @@ public sealed class EventRecord
     public string Xml { get; set; } = string.Empty;
 
     public EventSeverity Severity => EventLevel.ToSeverity(Level);
-
-    public string EventIdDisplay => Qualifiers.HasValue
-        ? $"{EventId} (Q{Qualifiers.Value})"
-        : EventId.ToString();
 }
 
 /// <summary>Severidade agregada para cores e filtros.</summary>

@@ -1,4 +1,4 @@
-# Requisitos - smin_event_viewer
+# Requisitos - w11EventViewer
 
 ## Funcionais
 
@@ -83,6 +83,13 @@
   no-op, `previousLoad` ja concluido e `CancellationToken.None`; nao mede
   variancia, dispatch de UI nem cancelamento.
 
+- Medicao da versao 0.9.0 (`EvtxSmokeTest bench`, Release, 8 processadores logicos, um arquivo por vez):
+  `Application.evtx` com 30.088 eventos carrega em 2,3 a 2,5 s (antes 8,19 s) e `System.evtx` com 36.949
+  eventos em 2,8 a 3,2 s (antes 10,11 s). A leitura sozinha caiu de 6,87 s para 2,20 s e de 8,29 s para 2,32 s.
+  A busca textual "error" caiu de 0,28 s para 0,18 s e de 0,36 s para 0,27 s. O cache continua com 71,7 MiB e
+  84,2 MiB. `EvtFormatMessage` responde por cerca de 90% do tempo de decodificacao; `EvtNext` sozinho le os
+  mesmos arquivos em 0,2 s. A carga de 1.000.000 de registros acima nao foi refeita nesta versao.
+
 ### RNF-03 Confiabilidade
 - `dotnet build` com 0 warnings.
 - Tratamento explicito de: arquivo invalido, caminho inacessivel, evento corrompido, cancelamento.
@@ -91,7 +98,8 @@
   painel de erros quando a janela estiver disponivel.
 
 ### RNF-04 Manutenibilidade
-- Arquitetura em camadas (Core pura + App/UI separados).
+- Arquitetura em camadas (Core pura + App/UI separados); `LayerRulesTests` falha quando uma camada importa a de cima.
+- `jscpd --min-tokens 70` em `src` e `tests` sem clones.
 - Dependencias externas limitadas a SQLite no app e xUnit nos testes.
 - Codigo segui .editorconfig e dotnet format.
 

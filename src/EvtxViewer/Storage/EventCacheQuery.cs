@@ -7,6 +7,17 @@ namespace EvtxViewer.Storage;
 
 internal static class EventCacheQuery
 {
+    private const string EventIdColumn = "event_id";
+    private const string LogColumn = "log_name COLLATE ORDINAL_NOCASE";
+    private const string ProviderColumn = "provider COLLATE ORDINAL_NOCASE";
+
+    // Onde a busca textual procura; vale para "contem", "nao contem" e termos da analise.
+    private static readonly string[] TextColumns = ["provider", "message", "xml"];
+
+    // Informacao e todo nivel que nao e critico, erro, aviso nem detalhado (0, 4 e os fora da tabela).
+    private static readonly string InformationCondition =
+        $"level NOT IN ({EventLevel.Critical},{EventLevel.Error},{EventLevel.Warning},{EventLevel.Verbose})";
+
     public static string BuildWhere(
         SqliteCommand command,
         CacheLoad load,
@@ -44,10 +55,12 @@ internal static class EventCacheQuery
         SqliteCommand command,
         EventFilter filter)
     {
-        AppendSet(where, command, "event_id", "$eventId", filter.EventIds, exclude: false);
-        AppendSet(where, command, "event_id", "$excludedEventId", filter.ExcludeEventIds, exclude: true);
-        AppendSeverities(where, command, filter.Severities);
-        AppendProviders(where, command, filter.Providers);
+        AppendCondition(where, InList(command, EventIdColumn, "$eventId", filter.EventIds));
+        AppendCondition(
+            where,
+            InList(command, EventIdColumn, "$excludedEventId", filter.ExcludeEventIds, exclude: true));
+        AppendCondition(where, Severities(command, filter.Severities));
+        AppendCondition(where, InList(command, ProviderColumn, "$provider", filter.Providers));
 
         if (filter.FromTime is { } from)
         {
@@ -64,26 +77,14 @@ internal static class EventCacheQuery
         var search = filter.SearchText.Trim();
         if (search.Length > 0)
         {
-            where.Append("""
-                 AND (
-                    contains_ordinal_nocase(provider, $search)
-                    OR contains_ordinal_nocase(message, $search)
-                    OR contains_ordinal_nocase(xml, $search)
-                )
-                """);
+            where.Append(" AND ").Append(TextMatch("$search"));
             command.Parameters.AddWithValue("$search", search);
         }
 
         var exclude = filter.ExcludeText.Trim();
         if (exclude.Length > 0)
         {
-            where.Append("""
-                 AND NOT (
-                    contains_ordinal_nocase(provider, $exclude)
-                    OR contains_ordinal_nocase(message, $exclude)
-                    OR contains_ordinal_nocase(xml, $exclude)
-                )
-                """);
+            where.Append(" AND NOT ").Append(TextMatch("$exclude"));
             command.Parameters.AddWithValue("$exclude", exclude);
         }
     }
@@ -100,23 +101,16 @@ internal static class EventCacheQuery
         for (var clauseIndex = 0; clauseIndex < clauses.Count; clauseIndex++)
         {
             var clause = clauses[clauseIndex];
-            var dimensions = new List<string>(4);
-            AppendStringSet(
-                dimensions,
-                command,
-                "log_name COLLATE ORDINAL_NOCASE",
-                $"$analysisLog{clauseIndex}_",
-                clause.LogNames);
-            AppendStringSet(
-                dimensions,
-                command,
-                "provider COLLATE ORDINAL_NOCASE",
-                $"$analysisProvider{clauseIndex}_",
-                clause.Providers);
-            AppendAnalysisEventIds(dimensions, command, clause.EventIds, clauseIndex);
-            AppendMessageTerms(dimensions, command, clause.MessageTerms, clauseIndex);
+            string?[] candidates =
+            [
+                InList(command, LogColumn, $"$analysisLog{clauseIndex}_", clause.LogNames),
+                InList(command, ProviderColumn, $"$analysisProvider{clauseIndex}_", clause.Providers),
+                InList(command, EventIdColumn, $"$analysisEventId{clauseIndex}_", clause.EventIds),
+                MessageTerms(command, clause.MessageTerms, clauseIndex),
+            ];
+            var dimensions = candidates.Where(condition => condition is not null).ToArray();
 
-            if (dimensions.Count == 0)
+            if (dimensions.Length == 0)
                 throw new ArgumentException(
                     "Analysis clause must contain at least one dimension.",
                     nameof(clauses));
@@ -127,80 +121,65 @@ internal static class EventCacheQuery
         where.Append(" AND (").AppendJoin(" OR ", clauseConditions).Append(')');
     }
 
-    private static void AppendStringSet(
-        List<string> dimensions,
+    private static void AppendCondition(StringBuilder where, string? condition)
+    {
+        if (condition is not null)
+            where.Append(" AND ").Append(condition);
+    }
+
+    /// <summary>Condicao "coluna IN (...)" com um parametro por valor; null quando nao ha valores.</summary>
+    private static string? InList<T>(
         SqliteCommand command,
         string column,
         string parameterPrefix,
-        IReadOnlySet<string>? values)
+        IReadOnlyCollection<T>? values,
+        bool exclude = false)
+        where T : notnull
     {
         if (values is not { Count: > 0 })
-            return;
+            return null;
 
         var parameters = new List<string>(values.Count);
-        var valueIndex = 0;
         foreach (var value in values)
         {
-            var parameter = parameterPrefix + valueIndex++;
+            var parameter = parameterPrefix + parameters.Count;
             parameters.Add(parameter);
             command.Parameters.AddWithValue(parameter, value);
         }
-        dimensions.Add(column + " IN (" + string.Join(',', parameters) + ")");
+        return column + (exclude ? " NOT IN (" : " IN (") + string.Join(',', parameters) + ")";
     }
 
-    private static void AppendAnalysisEventIds(
-        List<string> dimensions,
-        SqliteCommand command,
-        IReadOnlySet<int>? eventIds,
-        int clauseIndex)
-    {
-        if (eventIds is not { Count: > 0 })
-            return;
+    private static string TextMatch(string parameter) =>
+        "(" + string.Join(
+            " OR ",
+            TextColumns.Select(column => $"contains_ordinal_nocase({column}, {parameter})")) + ")";
 
-        var parameters = new List<string>(eventIds.Count);
-        var valueIndex = 0;
-        foreach (var eventId in eventIds)
-        {
-            var parameter = $"$analysisEventId{clauseIndex}_{valueIndex++}";
-            parameters.Add(parameter);
-            command.Parameters.AddWithValue(parameter, eventId);
-        }
-        dimensions.Add("event_id IN (" + string.Join(',', parameters) + ")");
-    }
-
-    private static void AppendMessageTerms(
-        List<string> dimensions,
+    private static string? MessageTerms(
         SqliteCommand command,
         IReadOnlyList<string>? terms,
         int clauseIndex)
     {
         if (terms is not { Count: > 0 })
-            return;
+            return null;
 
-        var conditions = new List<string>(terms.Count * 3);
+        var conditions = new List<string>(terms.Count);
         for (var valueIndex = 0; valueIndex < terms.Count; valueIndex++)
         {
             var parameter = $"$analysisTerm{clauseIndex}_{valueIndex}";
             command.Parameters.AddWithValue(parameter, terms[valueIndex]);
-            conditions.Add($"contains_ordinal_nocase(provider, {parameter})");
-            conditions.Add($"contains_ordinal_nocase(message, {parameter})");
-            conditions.Add($"contains_ordinal_nocase(xml, {parameter})");
+            conditions.Add(TextMatch(parameter));
         }
-        dimensions.Add("(" + string.Join(" OR ", conditions) + ")");
+        return "(" + string.Join(" OR ", conditions) + ")";
     }
 
-    private static void AppendSeverities(
-        StringBuilder where,
+    private static string? Severities(
         SqliteCommand command,
         IReadOnlySet<EventSeverity>? severities)
     {
         if (severities is null)
-            return;
+            return null;
         if (severities.Count == 0)
-        {
-            where.Append(" AND 0=1");
-            return;
-        }
+            return "0=1";
 
         var conditions = new List<string>(severities.Count);
         var index = 0;
@@ -208,7 +187,7 @@ internal static class EventCacheQuery
         {
             if (severity == EventSeverity.Information)
             {
-                conditions.Add("level NOT IN (1,2,3,5)");
+                conditions.Add(InformationCondition);
                 continue;
             }
 
@@ -223,53 +202,6 @@ internal static class EventCacheQuery
                 _ => EventLevel.Informational
             });
         }
-        where.Append(" AND (").AppendJoin(" OR ", conditions).Append(')');
-    }
-
-    private static void AppendProviders(
-        StringBuilder where,
-        SqliteCommand command,
-        IReadOnlySet<string>? providers)
-    {
-        if (providers is not { Count: > 0 })
-            return;
-
-        var parameters = new List<string>(providers.Count);
-        var index = 0;
-        foreach (var provider in providers)
-        {
-            var parameter = "$provider" + index++;
-            parameters.Add(parameter);
-            command.Parameters.AddWithValue(parameter, provider);
-        }
-        where.Append(" AND provider COLLATE ORDINAL_NOCASE IN (")
-             .AppendJoin(',', parameters)
-             .Append(')');
-    }
-
-    private static void AppendSet(
-        StringBuilder where,
-        SqliteCommand command,
-        string column,
-        string parameterPrefix,
-        IReadOnlySet<int>? values,
-        bool exclude)
-    {
-        if (values is not { Count: > 0 })
-            return;
-
-        var parameters = new List<string>(values.Count);
-        var index = 0;
-        foreach (var value in values)
-        {
-            var parameter = parameterPrefix + index++;
-            parameters.Add(parameter);
-            command.Parameters.AddWithValue(parameter, value);
-        }
-        where.Append(exclude ? " AND " : " AND ")
-             .Append(column)
-             .Append(exclude ? " NOT IN (" : " IN (")
-             .AppendJoin(',', parameters)
-             .Append(')');
+        return "(" + string.Join(" OR ", conditions) + ")";
     }
 }

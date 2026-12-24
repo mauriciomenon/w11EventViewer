@@ -17,30 +17,21 @@ internal static class NativeWevtapi
     public const uint EvtQueryChannelPath = 0x1;
     public const uint EvtQueryFilePath = 0x2;
     public const uint EvtQueryForwardDirection = 0x100;
-    public const uint EvtQueryReverseDirection = 0x200;
-    public const uint EvtQueryTolerateQueryErrors = 0x1000;
 
     // Flags de render
-    public const uint EvtRenderEventValues = 0;
     public const uint EvtRenderEventXml = 1;
-    public const uint EvtRenderBookmark = 2;
 
     // Flags de FormatMessage
     public const uint EvtFormatMessageEvent = 1;
-    public const uint EvtFormatMessageLevel = 2;
-    public const uint EvtFormatMessageTask = 3;
-    public const uint EvtFormatMessageOpcode = 4;
-    public const uint EvtFormatMessageKeyword = 5;
-    public const uint EvtFormatMessageChannel = 6;
-    public const uint EvtFormatMessageProvider = 7;
-    public const uint EvtFormatMessageXml = 8;
 
     public const uint ErrorInsufficientBuffer = 122;
     public const uint ErrorNoMoreItems = 259;
     public const uint ErrorTimeout = 1460;
-    public const uint ErrorInvalidParameter = 87;
-    public const uint ErrorEvtFilterPredicateTooDeep = 15032;
-    public const uint ErrorEvtQueryResultPosition = 15027;
+
+    // EvtFormatMessage: o modelo da mensagem tem marcador (%1, %%n) sem valor que o substitua.
+    public const int ErrorEvtUnresolvedValueInsert = 15029;
+    public const int ErrorEvtUnresolvedParameterInsert = 15030;
+    public const int ErrorEvtMaxInsertsReached = 15031;
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr EvtOpenChannelEnum(IntPtr session, uint flags);
@@ -68,8 +59,7 @@ internal static class NativeWevtapi
         IntPtr session,
         string path,
         string? query,
-        uint flags,
-        IntPtr reserved = default);
+        uint flags);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -87,9 +77,9 @@ internal static class NativeWevtapi
         IntPtr context,
         IntPtr fragment,
         uint flags,
-        uint bufferUsed,
-        IntPtr buffer,
-        out uint bufferUsedOut,
+        uint bufferSizeBytes,
+        [Out] char[]? buffer,
+        out uint bufferUsedBytes,
         out uint propertyCount);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
@@ -108,9 +98,6 @@ internal static class NativeWevtapi
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool EvtClose(IntPtr objectHandle);
-
-    [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern IntPtr EvtCreateBookmark([MarshalAs(UnmanagedType.LPWStr)] string bookmarkXml);
 
     [DllImport(Wevtapi, CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr EvtOpenPublisherMetadata(

@@ -26,6 +26,8 @@
                 <MenuItem Header="_Exportar CSV..." Command="{Binding ExportCsvCommand}"/>
                 <MenuItem Header="Exportar _JSON..." Command="{Binding ExportJsonCommand}"/>
                 <Separator/>
+                <MenuItem Header="_Limpar cache..." Command="{Binding ClearCacheCommand}"/>
+                <Separator/>
                 <MenuItem Header="Sai_r" Click="OnExit"/>
             </MenuItem>
             <MenuItem Header="_Exibir">
