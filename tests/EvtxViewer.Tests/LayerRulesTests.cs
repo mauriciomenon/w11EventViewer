@@ -58,7 +58,8 @@ public sealed class LayerRulesTests
 
         var layer = Regex.Escape(name[RootNamespace.Length..]);
         return Regex.IsMatch(line, $@"(?<![\w.]){layer}\.[A-Z]")
-            || Regex.IsMatch(line, $@"^\s*(global\s+)?using\s+(static\s+)?(\w+\s*=\s*)?{layer}\s*;");
+            || Regex.IsMatch(
+                line, $@"(^|[;{{}}])\s*(global\s+)?using\s+(static\s+)?(\w+\s*=\s*)?{layer}\s*;");
     }
 
     private static string FindRepositoryRoot()
