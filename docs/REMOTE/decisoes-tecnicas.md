@@ -182,6 +182,8 @@ as paginas livres em passos (2.000 eventos, 2.048 paginas), soltando o lock entr
 espera caiu para 0,37 s e a limpeza inteira passou de 20 s para 29 s. A abertura do cache ja apaga eventos
 orfaos, entao uma limpeza interrompida termina na proxima abertura. O laco das paginas para no passo que nao
 devolve nenhuma: sem isso, um arquivo que nao ficou em `auto_vacuum` incremental prendia a limpeza para sempre.
+O numero de passos tambem tem teto, calculado das paginas livres contadas antes do primeiro
+(`CountReleaseSteps`): o laco termina mesmo se outro processo mexer na lista de paginas livres entre os passos.
 
 **Nao feito:** tirar da thread da tela as duas chamadas ao cache em `StartLoad`. Resolve a espera na origem, mas
 muda o fim sincrono da falha de preparo e do cache-hit, que os testes de `MainViewModelTests` fixam.
